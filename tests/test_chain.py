@@ -249,6 +249,65 @@ class TestSendFailure:
 
 
 # ---------------------------------------------------------------------------
+# 地址校验(EIP-55)与金额精确换算 —— 纯逻辑, 无需 EVM
+# ---------------------------------------------------------------------------
+
+class TestRecipientValidation:
+    def test_invalid_address_raises(self):
+        with pytest.raises(ValueError, match="非法收款地址"):
+            chain_mod.validate_recipient("0xnotanaddress")
+
+    def test_bad_checksum_rejected(self):
+        """混合大小写但校验和不符 → 拒绝(抄错地址的典型形态)"""
+        good = Account.create().address  # 合法 checksum 地址
+        # 翻转第一个字母的大小写: 保持混合大小写, 但必然偏离唯一合法校验和
+        i = next(k for k, ch in enumerate(good) if ch.isalpha())
+        bad = good[:i] + (good[i].lower() if good[i].isupper() else good[i].upper()) + good[i + 1:]
+        assert bad != good
+        assert Web3.is_address(bad)  # 格式仍合法
+        assert not Web3.is_checksum_address(bad)
+        with pytest.raises(ValueError, match="EIP-55"):
+            chain_mod.validate_recipient(bad)
+
+    def test_lowercase_accepted_and_normalized(self):
+        """全小写(未携带校验信息)→ 接受并归一化为 checksum"""
+        addr = "0x" + "ab" * 20
+        result = chain_mod.validate_recipient(addr)
+        assert result == Web3.to_checksum_address(addr)
+
+    def test_valid_checksum_accepted(self):
+        addr = Account.create().address
+        assert chain_mod.validate_recipient(addr) == addr
+
+    def test_send_rejects_bad_checksum_before_broadcast(self, tester_w3, funded_account):
+        """send() seam 上拒绝校验和不符的地址, 不进入签名/广播流程"""
+        w3, cc = tester_w3
+        bad = Account.create().address
+        # 构造校验和不符的混合大小写地址: 改第一个字母的大小写
+        i = next(k for k, ch in enumerate(bad) if ch.isalpha())
+        bad = bad[:i] + (bad[i].lower() if bad[i].isupper() else bad[i].upper()) + bad[i + 1:]
+        assert not Web3.is_checksum_address(bad)
+        with pytest.raises(ValueError, match="EIP-55"):
+            chain_mod.send(w3, cc, funded_account, bad, 0.01)
+
+
+class TestBaseUnitsConversion:
+    def test_exact_for_float_trap_values(self):
+        """float 直乘会算错的值, Decimal 换算必须精确"""
+        assert chain_mod.to_base_units(0.1, 18) == 10 ** 17
+        assert chain_mod.to_base_units(1.1, 18) == 11 * 10 ** 17
+        assert chain_mod.to_base_units(0.3, 18) == 3 * 10 ** 17
+
+    def test_token_decimals(self):
+        assert chain_mod.to_base_units(5.0, 6) == 5_000_000
+        assert chain_mod.to_base_units(0.000001, 6) == 1
+
+    def test_float_math_would_fail(self):
+        """对照组: 旧 float 算法在 1.1 ETH 上偏差 128 wei(证明修复有必要)"""
+        assert int(round(1.1 * 10 ** 18)) != 11 * 10 ** 17
+
+
+# ---------------------------------------------------------------------------
 # Receipt 值对象
 # ---------------------------------------------------------------------------
 

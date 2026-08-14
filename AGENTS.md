@@ -20,12 +20,12 @@ for the original vision and roadmap).
 ```
 wafa/
 ├── scripts/          # all executable code (flat .py modules, NOT a package; import via sys.path)
-│   ├── wafa.py        # CLI entry (init/create/import/list/balance/send/policy/history)
-│   ├── wallet.py      # wallet core: V3 keystore encrypt/decrypt, unlock, secure_zero
-│   ├── chain.py       # chain interaction: connect, balance, EIP-1559 sign+broadcast (local sign, key never sent to RPC)
+│   ├── wafa.py        # CLI entry (init/setup/create/import/list/balance/send/policy/history/audit)
+│   ├── wallet.py      # wallet core: V3 keystore encrypt/decrypt, unlock, secure_zero, address-format validation
+│   ├── chain.py       # chain interaction: connect, balance, EIP-1559 sign+broadcast (local sign, EIP-55 checks, Decimal amounts)
 │   ├── erc20.py       # ERC-20 resolver: alias/address → Token(address, decimals); unknown address queries on-chain decimals()
 │   ├── policy.py      # policy engine: pre-sign interception (limits/rate/whitelist/purpose/kill_switch)
-│   └── store.py       # storage layer: paths, config, state, audit log (no key material)
+│   └── store.py       # storage layer: paths, config (rpc_url ${ENV} expansion), state, audit log (no key material)
 ├── tests/            # pytest tests, isolated WAFA_HOME (see conftest.py)
 ├── config/           # config.example.yaml / policy.example.yaml templates (init copies to ~/.wafa/)
 ├── references/        # security.md advanced security (read on demand, not in SKILL.md body)
@@ -47,14 +47,17 @@ conda activate wafa
 pip install -r scripts/requirements.txt
 pip install -r scripts/requirements-dev.txt   # includes pytest
 
-# Run tests (all 126 pass without RPC access in the sandbox)
+# Run tests (all 181 pass without RPC access in the sandbox;
+# 2 permission-bit tests are skipped on Windows)
 python -m pytest
 python -m pytest tests/test_wallet.py -v      # single file
 
 # Invoke CLI directly (from repo root)
+python scripts/wafa.py setup                   # guided wizard (also: --network/--preset/--skip-wallet)
 python scripts/wafa.py init
 python scripts/wafa.py create --label main    # interactive password via getpass
 python scripts/wafa.py balance --token usdc
+python scripts/wafa.py audit verify           # audit hash-chain integrity check
 echo '0xKEY' | python scripts/wafa.py import --label x   # private key via stdin, never on cmdline
 ```
 

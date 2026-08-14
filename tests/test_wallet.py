@@ -207,6 +207,24 @@ class TestUnlock:
         with pytest.raises(FileNotFoundError):
             wallet.unlock(fake_addr, STRONG_PW)
 
+    def test_path_traversal_address_rejected(self, tmp_wafa_home):
+        """地址参与 keystore 文件名拼接, 非法地址必须在拼路径前被拒(防穿越)"""
+        for bad in ("../../etc/passwd", "..\\..\\evil", "0x../escape", "abc"):
+            with pytest.raises(ValueError, match="非法钱包地址"):
+                wallet.unlock(bad, STRONG_PW)
+
+    def test_non_hex_address_rejected(self, tmp_wafa_home):
+        """长度对但含非十六进制字符 → 拒绝"""
+        with pytest.raises(ValueError, match="非法钱包地址"):
+            wallet.unlock("0x" + "zz" * 20, STRONG_PW)
+
+    def test_checksum_address_form_accepted(self, tmp_wafa_home):
+        """用户传入 checksum 混合大小写地址也能解锁(内部归一化为小写文件名)"""
+        info = wallet.create_wallet(STRONG_PW, "case")
+        # Account.address 本身就是 checksum 混合大小写形式
+        acct = wallet.unlock(info.address, STRONG_PW)
+        assert acct.address == info.address
+
     def test_unlocked_can_sign(self, tmp_wafa_home):
         """解锁后的 Account 应具备签名能力"""
         info = wallet.create_wallet(STRONG_PW, "signer")

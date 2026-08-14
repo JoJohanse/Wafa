@@ -8,11 +8,13 @@ Wafa gives your AI agent its own crypto wallet — create accounts, check balanc
 
 ## Features
 
-- 🔑 **Create / import wallets** — standard encrypted keystore (V3, scrypt/AES), password-protected
+- 🔑 **Create / import wallets** — standard encrypted keystore (V3, hardened scrypt N=2¹⁸), password-protected
 - 💰 **Balance queries** — native coin (ETH) and ERC-20 tokens (USDC, etc.)
 - 📤 **Safe transfers** — local signing + broadcast, private key never touches the RPC; EIP-1559 fee estimation
 - 🛡️ **Policy engine** — per-tx limit, daily cumulative, rate limit, recipient whitelist, purpose constraint, kill switch
-- 📝 **Full audit trail** — every action (including rejections) is logged
+- 🧭 **Setup wizard** — `wafa setup` walks you through network selection, policy presets, and first wallet
+- 📝 **Tamper-evident audit trail** — every action (including rejections) is hash-chained; `wafa audit verify` detects in-place tampering
+- 🔒 **Input hardening** — EIP-55 checksum enforcement on recipient addresses, exact `Decimal` amount conversion, address format validation before any file access
 - 🔗 **Multi-chain EVM** — Ethereum / Base / Polygon and testnets, configured out of the box
 - 🧩 **Agent Skill format** — downloadable, install-and-use, responds to natural-language commands
 
@@ -25,7 +27,7 @@ Wafa gives your AI agent its own crypto wallet — create accounts, check balanc
 git clone <repo-url> wafa
 cd wafa
 
-# Install dependencies
+# Install dependencies (Python 3.10+)
 pip install -r scripts/requirements.txt
 ```
 
@@ -43,15 +45,31 @@ cp -r . .agents/skills/wafa/
 
 See [Using as a Skill](#using-as-a-skill) below.
 
-### 3. Initialize
+### 3. Run the setup wizard (recommended)
 
 ```bash
-python scripts/wafa.py init
+python scripts/wafa.py setup
 ```
 
-Creates the `~/.wafa/` directory and config files (config.yaml, policy.yaml).
+The wizard walks you through everything a fresh install needs:
 
-### 4. Create a wallet
+1. **Initialize** — creates `~/.wafa/` and copies config templates
+2. **Choose network** — lists mainnets/testnets and recommends a testnet (e.g. Base Sepolia) for a first run
+3. **Pick a policy preset** — `conservative` / `balanced` / `relaxed` spending limits (editable later in `~/.wafa/policy.yaml`)
+4. **Create your first wallet** — optional; prompts for a keystore password
+5. **Next steps** — faucet links, first balance check, first test transfer
+
+Scripted / agent-driven installs skip the prompts and take flags instead:
+
+```bash
+python scripts/wafa.py setup --network base-sepolia --preset conservative --skip-wallet
+```
+
+(No flags + non-interactive stdin ⇒ safe defaults: testnet + conservative preset, existing `policy.yaml` is never overwritten.)
+
+Prefer manual setup? `python scripts/wafa.py init` still works — it just creates the directory and config templates.
+
+### 4. Create a wallet (if you skipped it in the wizard)
 
 ```bash
 python scripts/wafa.py create --label main
@@ -65,7 +83,7 @@ python scripts/wafa.py balance              # native coin (ETH)
 python scripts/wafa.py balance --token usdc # USDC
 ```
 
-Fund the generated address first, then the balance will show up.
+Fund the generated address first (faucet on testnets, exchange on mainnet), then the balance will show up.
 
 ### 6. Send a transfer
 
@@ -76,6 +94,8 @@ python scripts/wafa.py send 0xRecipient 5 --token usdc --reason "data purchase"
 
 Flow: policy check → enter password to unlock → sign & broadcast → return tx hash.
 
+Recipient addresses are EIP-55-checked: a mixed-case address with a bad checksum (the classic "typo'd address" shape) is rejected before anything is signed.
+
 ## Using as a Skill
 
 Once installed into a skill directory, an AI agent discovers the `wafa` skill automatically. You can drive it in natural language:
@@ -84,7 +104,7 @@ Once installed into a skill directory, an AI agent discovers the `wafa` skill au
 - "How much USDC do I have?"
 - "Send 5 USDC to 0xABC to buy data"
 
-The agent invokes the corresponding CLI command. See `SKILL.en.md`.
+The agent invokes the corresponding CLI command. See `SKILL.md`.
 
 > **Security note:** for mainnet real funds, rehearse on a testnet (Base Sepolia) first.
 
@@ -92,56 +112,87 @@ The agent invokes the corresponding CLI command. See `SKILL.en.md`.
 
 | Command | What it does |
 |---------|--------------|
-| `init` | Initialize directory and config |
+| `setup` | Guided install: network → policy preset → first wallet (supports `--network/--preset/--skip-wallet`) |
+| `init` | Initialize directory and config (manual alternative to `setup`) |
 | `create --label <name>` | Create a new wallet |
-| `import <key> --label <name>` | Import an existing private key |
+| `import --label <name>` | Import an existing private key (key read from stdin, never the command line) |
 | `list` | List local wallets |
 | `balance [--token usdc]` | Check balance |
 | `send <to> <amount> [--token usdc] --reason <purpose>` | Transfer |
 | `policy show` | Show current policy and today's spend |
 | `history --limit 20` | Show audit records |
+| `audit verify` | Verify the audit log's hash chain (detects tampering) |
 
 Optional flags: `--chain base-sepolia` (switch chain), `--address 0x...` (pick wallet).
 
 ## Configuration
 
-Two config files, copied from `config/` templates to `~/.wafa/` by `init`:
+Two config files, copied from `config/` templates to `~/.wafa/` by `init`/`setup`:
 
 - **`config.yaml`** — chains and RPCs, token addresses, transaction defaults
 - **`policy.yaml`** — payment policy (limits, whitelist, rate limits, etc.)
 
 Edits take effect immediately — no restart needed.
 
+**Private RPC without leaking API keys**: `rpc_url` supports environment-variable expansion, so secrets stay out of config files:
+
+```yaml
+chains:
+  base:
+    rpc_url: "https://base-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}"
+```
+
+```bash
+export ALCHEMY_API_KEY=...   # set in your shell/CI, not in the yaml
+python scripts/wafa.py balance
+```
+
+All sensitive files (`keystores/`, `config.yaml`, `policy.yaml`, `state.json`, `audit.log`) are permissioned `600`/`700` (owner-only) on Unix systems.
+
 ## Project Structure
 
 ```
 wafa/
-├── SKILL.md                      # Skill instructions (Chinese) — read by the agent
-├── SKILL.en.md                   # Skill instructions (English)
-├── README.md                     # This file's Chinese counterpart
-├── README.en.md                  # This file
+├── SKILL.md / SKILL_zh.md        # Skill instructions (English / Chinese) — read by the agent
+├── README.md / README_zh.md      # User docs (English / Chinese; this file is README.md)
+├── AGENTS.md / AGENTS_zh.md      # Workspace instructions for coding agents
+├── CONTEXT.md                    # Domain glossary
 ├── scripts/
-│   ├── wafa.py                   # CLI entry point
-│   ├── wallet.py                 # Wallet core (keystore encrypt/decrypt)
-│   ├── chain.py                  # Chain interaction (balance/transfer)
+│   ├── wafa.py                   # CLI entry point (init/setup/create/import/list/balance/send/policy/history/audit)
+│   ├── wallet.py                 # Wallet core (keystore encrypt/decrypt, unlock throttling)
+│   ├── chain.py                  # Chain interaction (balance/transfer, EIP-55 checks, Decimal amounts)
+│   ├── erc20.py                  # ERC-20 token resolution
 │   ├── policy.py                 # Policy engine
-│   ├── store.py                  # Storage layer (paths/state/audit)
+│   ├── store.py                  # Storage layer (paths/config/state/audit hash chain)
 │   └── requirements.txt          # Python dependencies
 ├── config/
 │   ├── config.example.yaml       # Config template
 │   └── policy.example.yaml       # Policy template
-└── references/
-    └── security.md               # Advanced security (read on demand)
+├── references/
+│   └── security.md               # Advanced security (read on demand)
+└── tests/                        # pytest suite (181 tests, isolated WAFA_HOME)
 ```
 
 ## Security
 
-- Private keys are stored in an encrypted V3 keystore; the password is entered interactively, never printed/logged/passed on the command line
-- Every transfer is policy-checked before signing; out-of-policy transfers are rejected without unlocking
-- All actions are written to the audit log
-- For real funds, use a trusted private RPC
+- **Keys**: private keys live in an encrypted V3 keystore (hardened scrypt N=2¹⁸); the password is entered interactively via getpass, never printed/logged/passed on the command line. Key material is held in `bytearray` and zeroed after use. Keystore files are `600`, directories `700`.
+- **Transfers**: every transfer is policy-checked before signing; out-of-policy transfers are rejected without unlocking. Recipient addresses are EIP-55 checksum-verified (mixed-case + bad checksum ⇒ rejected), amounts are converted with exact `Decimal` arithmetic, and nonces are taken from the pending pool so rapid-fire agent sends don't collide.
+- **Inputs**: wallet addresses are format-validated before any file access (blocks path-traversal via `--address`).
+- **Audit**: all actions are appended to a hash-chained audit log — `wafa audit verify` detects in-place edits, deletions, or insertions.
+- **Unlock throttling**: consecutive wrong passwords lock the wallet (default 5 tries → 5 min) so a compromised agent can't brute-force the keystore offline of your attention.
+- **RPC**: local signing only — the key never leaves the process; private RPC API keys can be injected via environment variables instead of config files.
+- For real funds, use a trusted private RPC; advanced options (custodial signers, account abstraction, multisig) are in `references/security.md`.
 
-Advanced security (custodial signers, account abstraction, multisig) is in `references/security.md`.
+## Similar Projects
+
+Wafa's design borrows from what these projects do well:
+
+- [Foundry `cast wallet`](https://book.getfoundry.sh/reference/cast/cast-wallet) — encrypted keystore CLI ergonomics; strict EIP-55 checksummed addresses before sends
+- [lambdaclass/eth-agent](https://github.com/lambdaclass/eth-agent) — agent wallets with per-tx/per-hour/per-day spending limits and safety presets
+- [Coinbase AgentKit / Agentic Wallets](https://github.com/coinbase/agentkit) — session caps and testnet-first key separation for agents
+- [Turnkey](https://turnkey.com) — TEE-based policy-gated signing (the custodial upgrade path in `references/security.md`)
+
+Unlike custodial agent wallets, Wafa keeps keys local to the machine running your agent — no third party, with the tradeoffs documented in `references/security.md`.
 
 ## Tech Stack
 

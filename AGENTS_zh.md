@@ -18,12 +18,12 @@ agent 自主创建账户、查询余额、发起 ETH/ERC-20 转账。内置策�
 ```
 wafa/
 ├── scripts/          # 全部可执行代码(非包, 平铺 .py, 通过 sys.path 互导入)
-│   ├── wafa.py        # CLI 入口(init/create/import/list/balance/send/policy/history)
-│   ├── wallet.py      # 钱包核心: V3 keystore 加解密、unlock、secure_zero
-│   ├── chain.py       # 链交互: 连接、余额、EIP-1559 签名广播(本地签名, 私钥不上 RPC)
+│   ├── wafa.py        # CLI 入口(init/setup/create/import/list/balance/send/policy/history/audit)
+│   ├── wallet.py      # 钱包核心: V3 keystore 加解密、unlock、secure_zero、地址格式校验
+│   ├── chain.py       # 链交互: 连接、余额、EIP-1559 签名广播(本地签名, EIP-55 校验, Decimal 金额)
 │   ├── erc20.py       # ERC-20 解析: alias/address → Token(address, decimals), 陌生地址查链上 decimals()
 │   ├── policy.py      # 策略引擎: 签名前拦截(限额/速率/白名单/用途/kill_switch)
-│   └── store.py       # 存储层: 路径、配置、状态、审计日志(无密钥材料)
+│   └── store.py       # 存储层: 路径、配置(rpc_url ${ENV} 展开)、状态、审计日志(无密钥材料)
 ├── tests/            # pytest 测试, 隔离 WAFA_HOME(见 conftest.py)
 ├── config/           # config.example.yaml / policy.example.yaml 模板(init 复制到 ~/.wafa/)
 ├── references/        # security.md 进阶安全(按需读, 不入 SKILL.md 主体)
@@ -45,14 +45,17 @@ conda activate wafa
 pip install -r scripts/requirements.txt
 pip install -r scripts/requirements-dev.txt   # 含 pytest
 
-# 跑测试(全部 126 个, 沙箱无 RPC 也能完整通过)
+# 跑测试(全部 181 个, 沙箱无 RPC 也能完整通过;
+# 2 个权限位测试在 Windows 上跳过)
 python -m pytest
 python -m pytest tests/test_wallet.py -v      # 单文件
 
 # 直接调用 CLI(从仓库根)
+python scripts/wafa.py setup                   # 安装配置向导(亦支持 --network/--preset/--skip-wallet)
 python scripts/wafa.py init
 python scripts/wafa.py create --label main    # 交互式输入密码(getpass)
 python scripts/wafa.py balance --token usdc
+python scripts/wafa.py audit verify           # 审计哈希链完整性校验
 echo '0xKEY' | python scripts/wafa.py import --label x   # 私钥走 stdin, 不进命令行
 ```
 

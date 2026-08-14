@@ -8,6 +8,7 @@ Wafa 链交互 —— 余额查询、Gas/费用估算、签名广播转账(原�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from web3 import Web3
@@ -36,6 +37,45 @@ def connect(chain: str | None = None) -> tuple[Web3, dict]:
             f" 请检查 config.yaml 中 '{chain}' 的 rpc_url。"
         )
     return w3, cc
+
+
+# ---------------------------------------------------------------------------
+# 地址校验与金额换算 —— send() 的前置防线
+# ---------------------------------------------------------------------------
+
+def validate_recipient(to_address: str) -> str:
+    """
+    校验收款地址并返回 checksum 形式。
+
+    规则(EIP-55, 与 Foundry cast 等工具一致):
+      - 格式非法 → 拒绝
+      - 混合大小写但校验和不符 → 拒绝(地址几乎必然抄错, 转出去即永久丢失)
+      - 全小写 / 全大写(未携带校验信息) → 接受并归一化为 checksum 地址
+    """
+    if not Web3.is_address(to_address):
+        raise ValueError(f"非法收款地址: {to_address}")
+    has_lower = any(c.islower() for c in to_address)
+    has_upper = any(c.isupper() for c in to_address)
+    if has_lower and has_upper:
+        # 混合大小写 = 声称携带 EIP-55 校验和, 必须严格匹配
+        if not Web3.is_checksum_address(to_address):
+            raise ValueError(
+                f"收款地址 EIP-55 校验和不符(疑似抄写错误): {to_address}。"
+                f"请逐字核对地址, 或改用全小写形式重新粘贴。"
+            )
+    return Web3.to_checksum_address(to_address)
+
+
+def to_base_units(amount_human: float, decimals: int) -> int:
+    """
+    人类可读金额 → 最小单位的精确换算。
+
+    必须用 Decimal 而非 float: float(0.1) 实为 0.1000000000000000055…,
+    直接乘 10^18 会得到 100000000000000008 之类的值; Decimal(str(x)) 精确无误。
+    金额是对真钱的计算, 一个最小单位的偏差也不该有。
+    """
+    units = Decimal(str(amount_human)) * (Decimal(10) ** int(decimals))
+    return int(units)
 
 
 # ---------------------------------------------------------------------------
@@ -184,12 +224,11 @@ def send(
       - 广播后链上结果 → 返回 Receipt(status):
           success / failed(链上回退) / pending(超时未确认)
     """
-    # 地址校验(seam 上校验, 任何调用方都受保护)
-    if not Web3.is_address(to_address):
-        raise ValueError(f"非法收款地址: {to_address}")
+    # 地址校验(seam 上校验, 任何调用方都受保护):
+    # 混合大小写且校验和不符 → 拒绝(EIP-55, 防抄错地址)
+    to_ck = validate_recipient(to_address)
 
     from_ck = Web3.to_checksum_address(from_account.address)
-    to_ck = Web3.to_checksum_address(to_address)
 
     # 构造 tx dict —— 原生与 token 路径不同, 但后半段(签名+广播+receipt)统一
     if token is None:
@@ -210,10 +249,11 @@ def _build_native_tx(
 ) -> dict:
     """构造 EIP-1559 原生币交易 dict。"""
     decimals = chain_config.get("native_decimals", 18)
-    value = int(round(amount_human * (10 ** decimals)))
+    value = to_base_units(amount_human, decimals)
     fee = estimate_fee(w3, from_ck, to_ck, value=value)
     gas_limit = int(fee.gas_limit * gas_multiplier)
-    nonce = w3.eth.get_transaction_count(from_ck)
+    # pending 池计数: agent 连发多笔时避免 nonce 撞车(用 latest 会重用同一 nonce)
+    nonce = w3.eth.get_transaction_count(from_ck, "pending")
     return {
         "type": 2,  # EIP-1559
         "chainId": chain_config["chain_id"],
@@ -242,13 +282,13 @@ def _build_token_tx(
     再显式补 nonce(不同 provider 对 build_transaction 的 nonce 自动填充行为不一致),
     最后做 gas 上浮。
     """
-    value = int(round(amount_human * (10 ** token.decimals)))
+    value = to_base_units(amount_human, token.decimals)
     token_ck = Web3.to_checksum_address(token.address)
     contract = w3.eth.contract(address=token_ck, abi=ERC20_ABI)
     tx = contract.functions.transfer(to_ck, value).build_transaction({"from": from_ck})
-    # build_transaction 不保证填充 nonce —— 显式补上
+    # build_transaction 不保证填充 nonce —— 显式补上(用 pending 池, 防连发撞车)
     if "nonce" not in tx:
-        tx["nonce"] = w3.eth.get_transaction_count(from_ck)
+        tx["nonce"] = w3.eth.get_transaction_count(from_ck, "pending")
     tx["gas"] = int(tx["gas"] * gas_multiplier)
     return tx
 

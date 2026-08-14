@@ -29,7 +29,7 @@ Advanced security (custodial signers, multisig, account abstraction) is in `refe
 
 - Python 3.10+
 - Dependencies installed: `pip install -r scripts/requirements.txt`
-- First run requires `python scripts/wafa.py init` to set up the directory and config
+- First run: `python scripts/wafa.py setup` (guided) or `python scripts/wafa.py init` (manual) to set up the directory and config
 
 Run all commands from the skill root: `python scripts/wafa.py <subcommand>`.
 
@@ -37,9 +37,10 @@ Run all commands from the skill root: `python scripts/wafa.py <subcommand>`.
 
 | Intent | Command |
 |--------|---------|
-| Initialize | `python scripts/wafa.py init` |
+| Guided setup (network + policy + wallet) | `python scripts/wafa.py setup` |
+| Initialize (manual alternative) | `python scripts/wafa.py init` |
 | Create wallet | `python scripts/wafa.py create --label <name>` |
-| Import private key | `python scripts/wafa.py import <0x-key> --label <name>` |
+| Import private key (key via stdin, never cmdline) | `python scripts/wafa.py import --label <name>` |
 | List wallets | `python scripts/wafa.py list` |
 | Native balance | `python scripts/wafa.py balance` |
 | Token balance | `python scripts/wafa.py balance --token usdc` |
@@ -47,6 +48,7 @@ Run all commands from the skill root: `python scripts/wafa.py <subcommand>`.
 | Send token | `python scripts/wafa.py send <to> <amount> --token usdc --reason <purpose>` |
 | Show policy | `python scripts/wafa.py policy show` |
 | Audit log | `python scripts/wafa.py history --limit 20` |
+| Verify audit log integrity | `python scripts/wafa.py audit verify` |
 
 Optional flags: `--chain base-sepolia` (switch chain), `--address 0x...` (pick wallet).
 Full flags: `python scripts/wafa.py <command> -h`.
@@ -55,12 +57,13 @@ Full flags: `python scripts/wafa.py <command> -h`.
 
 ### Scenario 1: First-time setup
 
-> User: "Create a wallet and check its balance"
+> User: "Set up a wallet and check its balance"
 
 ```
-1. python scripts/wafa.py init                 # set up (if not done)
-2. python scripts/wafa.py create --label main  # prompts for password (with confirmation)
-3. python scripts/wafa.py balance              # balance will be 0
+1. python scripts/wafa.py setup                  # guided: network → policy preset → wallet
+   (non-interactive: setup --network base-sepolia --preset conservative --skip-wallet)
+2. python scripts/wafa.py create --label main    # if wallet creation was skipped
+3. python scripts/wafa.py balance                # balance will be 0
 ```
 
 Give the generated address to the user and tell them to fund it (exchange for mainnet, faucet for testnet).
@@ -108,11 +111,12 @@ The user can edit `~/.wafa/policy.yaml` at any time — no code changes needed.
 - **tokens**: common ERC-20 addresses and decimals so `--token usdc` just works
 - **tx_defaults**: gas-estimation multiplier, timeout
 
-Users can add/remove chains or swap in a private RPC (Alchemy/Infura, recommended for production).
+Users can add/remove chains or swap in a private RPC (Alchemy/Infura, recommended for production). `rpc_url` supports `${ENV_VAR}` expansion so API keys stay out of the config file.
 
 ## Troubleshooting
 
-- **Cannot connect to RPC**: check `rpc_url` in config.yaml; public endpoints may rate-limit — use a private RPC for production.
+- **Cannot connect to RPC**: check `rpc_url` in config.yaml; public endpoints may rate-limit — use a private RPC for production. If the URL contains `${VAR}`, that environment variable must be set.
+- **"EIP-55 checksum mismatch"**: the recipient address has mixed case but fails the checksum — it is almost certainly mistyped. Re-copy the address or use its all-lowercase form.
 - **Chain ID mismatch**: the RPC doesn't match the configured `chain_id`; fix one or the other.
 - **Wrong password**: keystore password is wrong; if lost, funds cannot be recovered.
 - **Insufficient balance**: check the balance first, leaving room for gas.

@@ -29,7 +29,7 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 
 - Python 3.10+
 - 已安装依赖: `pip install -r scripts/requirements.txt`
-- 首次使用需 `python scripts/wafa.py init` 初始化目录与配置
+- 首次使用运行 `python scripts/wafa.py setup`(向导式)或 `init`(手动)初始化目录与配置
 
 所有命令从 skill 根目录运行,即 `python scripts/wafa.py <子命令>`。
 
@@ -37,9 +37,10 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 
 | 意图 | 命令 |
 |------|------|
-| 初始化 | `python scripts/wafa.py init` |
+| 安装配置向导(网络+策略+钱包) | `python scripts/wafa.py setup` |
+| 初始化(手动替代) | `python scripts/wafa.py init` |
 | 创建钱包 | `python scripts/wafa.py create --label <名字>` |
-| 导入私钥 | `python scripts/wafa.py import <0x私钥> --label <名字>` |
+| 导入私钥(私钥走 stdin,不走命令行) | `python scripts/wafa.py import --label <名字>` |
 | 列出钱包 | `python scripts/wafa.py list` |
 | 查原生币余额 | `python scripts/wafa.py balance` |
 | 查代币余额 | `python scripts/wafa.py balance --token usdc` |
@@ -47,6 +48,7 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 | 发代币 | `python scripts/wafa.py send <收款> <金额> --token usdc --reason <用途>` |
 | 查策略 | `python scripts/wafa.py policy show` |
 | 查审计 | `python scripts/wafa.py history --limit 20` |
+| 校验审计日志完整性 | `python scripts/wafa.py audit verify` |
 
 可选参数: `--chain base-sepolia`(切换链)、`--address 0x...`(指定钱包)。
 完整参数见 `python scripts/wafa.py <命令> -h`。
@@ -55,12 +57,13 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 
 ### 场景 1:用户首次使用
 
-> 用户:"帮我建个钱包并查余额"
+> 用户:"帮我配置好钱包并查余额"
 
 ```
-1. python scripts/wafa.py init                 # 初始化(若未做过)
-2. python scripts/wafa.py create --label main  # 会提示设密码(需确认)
-3. python scripts/wafa.py balance              # 此时余额为 0
+1. python scripts/wafa.py setup                  # 向导: 选网络 → 策略预设 → 建钱包
+   (非交互: setup --network base-sepolia --preset conservative --skip-wallet)
+2. python scripts/wafa.py create --label main    # 若向导中跳过了建钱包
+3. python scripts/wafa.py balance                # 此时余额为 0
 ```
 
 把生成的地址告知用户,提示其通过交易所或水龙头(测试网)转入资金。
@@ -108,11 +111,12 @@ python scripts/wafa.py send 0xRecipient 5 --token usdc --reason "data purchase"
 - **tokens**: 常用 ERC-20 地址与精度,便于 `--token usdc` 直接引用
 - **tx_defaults**: Gas 估算上浮系数、超时
 
-用户可自行增删链或更换为私有 RPC(Alchemy/Infura,生产推荐)。
+用户可自行增删链或更换为私有 RPC(Alchemy/Infura,生产推荐)。`rpc_url` 支持 `${环境变量}` 展开,API key 不落配置文件。
 
 ## 故障排查
 
-- **无法连接 RPC**:检查 `config.yaml` 的 `rpc_url`,公共端点可能限流,生产用私有 RPC。
+- **无法连接 RPC**:检查 `config.yaml` 的 `rpc_url`,公共端点可能限流,生产用私有 RPC;若 URL 含 `${VAR}`,需先设置该环境变量。
+- **"EIP-55 校验和不符"**:收款地址混合大小写但校验和不对,几乎必然是抄错了 —— 重新复制地址或改用全小写形式。
 - **链 ID 不匹配**:RPC 与配置的 `chain_id` 不符,改对 RPC 或 chain_id。
 - **密码错误**:keystore 密码错;密码丢失则资金无法恢复。
 - **余额不足**:转账前先查余额,含 Gas 费预留。

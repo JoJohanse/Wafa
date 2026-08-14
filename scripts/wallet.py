@@ -282,6 +282,24 @@ def _load_throttle_config() -> tuple[int, int]:
         return _DEFAULT_MAX_ATTEMPTS, _DEFAULT_LOCKOUT_SECONDS
 
 
+_HEX = set("0123456789abcdefABCDEF")
+
+
+def _validate_address_format(address: str) -> str:
+    """
+    校验钱包地址格式(0x + 40 位十六进制), 返回小写形式。
+
+    unlock() 用地址拼接 keystore 文件名, 若不校验格式, 形如
+    `../../etc/something` 的输入会穿越出 keystores 目录读写任意 .json。
+    这里在拼接文件名之前把关; 同时兼容用户传入的 checksum 混合大小写形式。
+    """
+    addr = address.strip()
+    body = addr[2:] if addr.startswith(("0x", "0X")) else None
+    if body is None or len(body) != 40 or not all(c in _HEX for c in body):
+        raise ValueError(f"非法钱包地址: {address!r}(应为 0x + 40 位十六进制)")
+    return addr.lower()
+
+
 def unlock(address: str, password: str) -> Account:
     """
     用密码解锁钱包, 返回内存中的 Account 对象。
@@ -297,6 +315,9 @@ def unlock(address: str, password: str) -> Account:
         raise UnlockLocked(
             f"钱包 {address[:10]}... 因连续失败被锁定, 还剩 {int(remaining)} 秒"
         )
+
+    # 格式校验必须在拼文件名之前: 地址直接进入 keystore 路径, 不校验会路径穿越
+    address = _validate_address_format(address)
 
     info = WalletInfo(address=address)
     if not info.keystore_file.exists():

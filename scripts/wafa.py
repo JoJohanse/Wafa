@@ -4,6 +4,8 @@ Wafa —— AI Agent 数字钱包 CLI
 
 用法:
     python wafa.py init
+    python wafa.py setup                            # 安装配置向导(推荐首次使用)
+    python wafa.py setup --network base-sepolia --preset conservative --skip-wallet
     python wafa.py create --label my-wallet
     echo '0xABC...' | python wafa.py import --label imported   # 私钥走 stdin
     python wafa.py list
@@ -14,6 +16,7 @@ Wafa —— AI Agent 数字钱包 CLI
     python wafa.py send 0xRecipient 5 --token usdc --reason "data purchase"
     python wafa.py policy show
     python wafa.py history --limit 20
+    python wafa.py audit verify                  # 校验审计日志哈希链完整性
 
 密码与私钥均通过 stdin(getpass) 读取, 绝不作为命令行参数
 (防 shell 历史、ps 进程列表、系统日志泄露)。
@@ -26,6 +29,8 @@ import getpass
 import sys
 import traceback
 from pathlib import Path
+
+import yaml
 
 # 确保能 import 同目录模块
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,9 +84,212 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(r)
     ok("\n✅ 初始化完成。")
     print("下一步:")
-    print("  1. 编辑 ~/.wafa/config.yaml 配置你的链与 RPC(可选, 已有默认值)")
-    print("  2. 编辑 ~/.wafa/policy.yaml 配置支付策略(可选)")
+    print("  1. 运行 python wafa.py setup —— 交互式导引: 选网络/设策略/建钱包(推荐)")
+    print("  2. 或手动编辑 ~/.wafa/config.yaml 与 ~/.wafa/policy.yaml")
     print("  3. 运行 python wafa.py create 创建第一个钱包")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 安装配置向导(setup)
+# ---------------------------------------------------------------------------
+
+# 策略预设: 金额单位与 policy.yaml 相同(原生币=ETH, 代币=USDC)
+_POLICY_PRESETS = {
+    "conservative": {
+        "limits": {
+            "max_per_tx_native": 0.005,
+            "daily_limit_native": 0.05,
+            "max_per_tx_token": 5,
+            "daily_limit_token": 50,
+        },
+        "rate_limit": {"max_tx_per_minute": 3, "max_tx_per_hour": 10},
+        "whitelist": {"enabled": False, "addresses": []},
+        "safety": {"require_reason": True, "allowed_purposes": []},
+        "kill_switch": False,
+        "unlock_throttle": {"max_attempts": 5, "lockout_seconds": 300},
+    },
+    "balanced": {
+        "limits": {
+            "max_per_tx_native": 0.05,
+            "daily_limit_native": 0.5,
+            "max_per_tx_token": 10,
+            "daily_limit_token": 100,
+        },
+        "rate_limit": {"max_tx_per_minute": 5, "max_tx_per_hour": 50},
+        "whitelist": {"enabled": False, "addresses": []},
+        "safety": {"require_reason": True, "allowed_purposes": []},
+        "kill_switch": False,
+        "unlock_throttle": {"max_attempts": 5, "lockout_seconds": 300},
+    },
+    "relaxed": {
+        "limits": {},
+        "rate_limit": {"max_tx_per_minute": 10, "max_tx_per_hour": 100},
+        "whitelist": {"enabled": False, "addresses": []},
+        "safety": {"require_reason": False, "allowed_purposes": []},
+        "kill_switch": False,
+        "unlock_throttle": {"max_attempts": 5, "lockout_seconds": 300},
+    },
+}
+
+_TESTNET_MARKERS = ("sepolia", "testnet", "test")
+
+
+def _is_testnet(chain_name: str) -> bool:
+    low = chain_name.lower()
+    return any(m in low for m in _TESTNET_MARKERS)
+
+
+def _ask(prompt: str) -> str | None:
+    """读一行用户输入; EOF/中断时返回 None(视为取消)。"""
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+
+
+def _wizard_choose_network(chains: list[str]) -> str | None:
+    """交互选择默认链; 返回链名, 取消返回 None。"""
+    print("\n  选择默认网络(余额查询与转账默认使用的链):")
+    for i, c in enumerate(chains, 1):
+        tag = "(测试网)" if _is_testnet(c) else "(主网)"
+        print(f"    {i}. {c} {tag}")
+    default = "base-sepolia" if "base-sepolia" in chains else chains[0]
+    print("  建议: 首次使用选测试网, 用测试币跑通全流程后再切主网。")
+    while True:
+        ans = _ask(f"  网络编号或名称 [回车={default}]: ")
+        if ans is None:
+            return None
+        ans = ans.strip()
+        if not ans:
+            return default
+        if ans.isdigit() and 1 <= int(ans) <= len(chains):
+            return chains[int(ans) - 1]
+        if ans in chains:
+            return ans
+        print(f"    无效选择: {ans}(请输入 1-{len(chains)} 的编号或链名)")
+
+
+def _wizard_choose_preset() -> str | None:
+    """交互选择策略预设; 返回预设名, 取消返回 None。"""
+    print("\n  选择支付策略预设(之后可随时编辑 ~/.wafa/policy.yaml 调整):")
+    print("    1. conservative  保守: 单笔≤0.005 ETH / 5 USDC, 日累计≤0.05 ETH / 50 USDC")
+    print("    2. balanced      均衡: 单笔≤0.05 ETH / 10 USDC, 日累计≤0.5 ETH / 100 USDC(模板默认)")
+    print("    3. relaxed       宽松: 无金额限制, 仅保留速率限制(不推荐用于主网)")
+    while True:
+        ans = _ask("  预设编号或名称 [回车=1]: ")
+        if ans is None:
+            return None
+        ans = ans.strip().lower()
+        if not ans:
+            return "conservative"
+        name_map = {"1": "conservative", "2": "balanced", "3": "relaxed"}
+        name = name_map.get(ans, ans)
+        if name in _POLICY_PRESETS:
+            return name
+        print(f"    无效选择: {ans}(1-3 或 conservative/balanced/relaxed)")
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """安装配置向导: 初始化 → 选网络 → 设策略 → 建钱包。"""
+    section("Wafa 安装配置向导")
+    interactive = sys.stdin.isatty()
+    had_policy = store.policy_path().exists()
+
+    # 1. 初始化目录与配置(幂等: 已存在的文件跳过)
+    print(f"数据目录: {store.wafa_home()}")
+    for r in store.init_home():
+        print(r)
+
+    config = store.load_config()
+    chains = list(config.get("chains", {}).keys())
+    if not chains:
+        err("config.yaml 中没有可用链, 请检查配置")
+        return 1
+
+    # 2. 选择默认网络
+    network = args.network
+    if network is not None and network not in chains:
+        err(f"未知网络: {network}。可用: {', '.join(chains)}")
+        return 1
+    if network is None:
+        if interactive:
+            network = _wizard_choose_network(chains)
+            if network is None:
+                err("已取消")
+                return 130
+        else:
+            network = "base-sepolia" if "base-sepolia" in chains else chains[0]
+            print(f"\n  (非交互模式: 未指定 --network, 采用安全默认值 {network})")
+    store.set_default_chain(network)
+    print(f"  ✅ 默认链已设置: {network}")
+
+    # 3. 策略预设
+    preset_name = args.preset
+    if preset_name is not None:
+        write_policy = True
+    elif interactive:
+        preset_name = _wizard_choose_preset()
+        if preset_name is None:
+            err("已取消")
+            return 130
+        write_policy = True
+    else:
+        # 非交互且未显式指定: 仅在本次全新安装时写入, 不覆盖既有自定义策略
+        preset_name = "conservative"
+        write_policy = not had_policy
+        if not write_policy:
+            print("  (检测到已有 policy.yaml, 未指定 --preset, 保留现有策略)")
+    if write_policy and had_policy and interactive and args.preset is None:
+        ans = _ask("  将覆盖现有 policy.yaml 的自定义限额, 继续? [y/N]: ")
+        if ans is None or ans.strip().lower() not in ("y", "yes"):
+            print("  已跳过策略写入(保留现有 policy.yaml)")
+            write_policy = False
+    if write_policy:
+        store.save_yaml_atomic(
+            store.policy_path(),
+            yaml.dump(_POLICY_PRESETS[preset_name], allow_unicode=True, sort_keys=False),
+        )
+        print(f"  ✅ 策略预设已写入: {preset_name}")
+
+    # 4. 创建钱包(交互模式才提示; 非交互请事后运行 create)
+    created_address = None
+    if interactive and not args.skip_wallet:
+        ans = _ask("\n  现在创建一个新钱包? [y/N]: ")
+        if ans is not None and ans.strip().lower() in ("y", "yes"):
+            label_ans = _ask("  钱包标签 [回车=main]: ")
+            label = (label_ans.strip() if label_ans else "") or "main"
+            try:
+                pw = ask_password("  为钱包设置密码: ", confirm=True)
+                info = wallet_mod.create_wallet(password=pw, label=label)
+                created_address = info.address
+                print(f"  ✅ 钱包已创建: {info.address} (标签: {label})")
+            except ValueError as e:
+                err(f"钱包创建失败: {e}(可稍后运行 python wafa.py create 重试)")
+        else:
+            print("  (跳过; 之后运行 python wafa.py create 创建)")
+    elif not interactive:
+        print("  (非交互模式: 跳过建钱包; 之后运行 python wafa.py create 创建)")
+
+    # 5. 总结与下一步
+    ok("\n✅ 安装配置完成!")
+    print(f"  默认链: {network}{'' if not _is_testnet(network) else ' (测试网)'}")
+    print(f"  策略预设: {preset_name}" if write_policy else "  策略: 保留原有 policy.yaml")
+    if created_address:
+        print(f"  钱包地址: {created_address}")
+        print("  ⚠️  备份 keystore(~/.wafa/keystores/)并牢记密码; 丢失 = 资金丢失。")
+    print("\n  下一步:")
+    if _is_testnet(network):
+        print("  1. 从水龙头领取测试币(如 Base Sepolia faucet), 再查余额:")
+        print("       python wafa.py balance")
+    else:
+        print("  1. 向钱包地址转入资金, 再查余额:")
+        print("       python wafa.py balance")
+    print("  2. 小额试转一笔, 跑通 policy → 解锁 → 签名流程:")
+    print("       python wafa.py send 0xRecipient 0.001 --reason \"setup test\"")
+    print("  3. 查看策略与今日花费: python wafa.py policy show")
+    print("  4. 校验审计日志完整性: python wafa.py audit verify")
     return 0
 
 
@@ -406,6 +614,20 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    section("审计日志校验")
+    if getattr(args, "audit_command", None) != "verify":
+        err("用法: python wafa.py audit verify")
+        return 2
+    intact, line, reason = store.verify_audit_chain()
+    if intact:
+        ok(f"✅ 审计日志完整: {reason}")
+        return 0
+    err(f"审计日志校验失败: {reason}")
+    print("  提示: 日志可能被就地篡改或删改。请核对 ~/.wafa/audit.log 与近期操作。")
+    return 1
+
+
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
@@ -419,6 +641,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     # init
     sp = sub.add_parser("init", help="初始化 ~/.wafa 目录与配置")
+
+    # setup(安装配置向导)
+    sp = sub.add_parser(
+        "setup",
+        help="安装配置向导: 选网络 → 设策略 → 建钱包(非交互可用 --network/--preset)",
+    )
+    sp.add_argument("--network", help="默认链名(config.yaml chains 的 key, 如 base-sepolia)")
+    sp.add_argument(
+        "--preset", choices=list(_POLICY_PRESETS),
+        help="策略预设: conservative / balanced / relaxed",
+    )
+    sp.add_argument("--skip-wallet", action="store_true", help="跳过创建钱包步骤")
 
     # create
     sp = sub.add_parser("create", help="创建新钱包")
@@ -455,11 +689,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("history", help="查看审计记录")
     sp.add_argument("--limit", type=int, default=20, help="显示条数")
 
+    # audit(审计日志工具)
+    sp = sub.add_parser("audit", help="审计日志工具")
+    audit_sub = sp.add_subparsers(dest="audit_command")
+    audit_sub.add_parser("verify", help="校验审计日志哈希链完整性(检测篡改/删改)")
+
     return p
 
 
 _DISPATCH = {
     "init": cmd_init,
+    "setup": cmd_setup,
     "create": cmd_create,
     "import": cmd_import,
     "list": cmd_list,
@@ -467,6 +707,7 @@ _DISPATCH = {
     "send": cmd_send,
     "policy": cmd_policy,
     "history": cmd_history,
+    "audit": cmd_audit,
 }
 
 

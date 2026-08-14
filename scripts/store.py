@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -121,8 +122,32 @@ def load_config() -> dict:
     return merged
 
 
+# 私有 RPC 的 API key 可通过环境变量注入, 不写进配置文件明文:
+#   rpc_url: "https://base-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}"
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env_placeholders(value: str) -> str:
+    """把字符串中的 ${VAR} 替换为环境变量值; 引用了未设置的变量则抛 ValueError。"""
+    def _sub(match: "re.Match[str]") -> str:
+        name = match.group(1)
+        env_val = os.environ.get(name)
+        if env_val is None or not env_val:
+            raise ValueError(
+                f"配置引用了环境变量 ${{{name}}}, 但它未设置。"
+                f" 请 export {name}=... 后重试, 或把完整 rpc_url 写进 config.yaml。"
+            )
+        return env_val
+
+    return _ENV_PATTERN.sub(_sub, value)
+
+
 def get_chain_config(config: dict, chain: str | None = None) -> dict:
-    """返回指定链的配置; chain 为 None 时用 default_chain。"""
+    """返回指定链的配置; chain 为 None 时用 default_chain。
+
+    rpc_url 中的 ${VAR} 占位符在读取时展开, 让带 API key 的私有 RPC
+    无需把密钥明文写进 config.yaml。
+    """
     chain = chain or config.get("default_chain", "base")
     chains = config.get("chains", {})
     if chain not in chains:
@@ -130,7 +155,10 @@ def get_chain_config(config: dict, chain: str | None = None) -> dict:
             f"链 '{chain}' 未在 config.yaml 的 chains 中定义。"
             f" 可用: {list(chains.keys())}"
         )
-    return chains[chain]
+    cc = dict(chains[chain])
+    if "rpc_url" in cc:
+        cc["rpc_url"] = expand_env_placeholders(cc["rpc_url"])
+    return cc
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +186,40 @@ def save_state(state: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
     os.replace(tmp, p)  # 原子替换
+    _chmod_600(p)  # state 含财务行为数据(花费记录/锁定状态), 与审计同级敏感
+
+
+def save_yaml_atomic(path: Path, text: str) -> None:
+    """整文件原子写入 YAML 文本并收紧权限到 600(供 setup 向导写配置用)。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    _chmod_600(path)
+
+
+def set_default_chain(chain: str) -> None:
+    """
+    把 config.yaml 的 default_chain 改为指定链。
+
+    做行级替换而非 load→dump 整写, 保留用户配置里的全部注释与其他字段。
+    文件里没有 default_chain 行时插到开头。
+    """
+    p = config_path()
+    if not p.exists():
+        raise FileNotFoundError(f"config.yaml 不存在, 请先运行 init: {p}")
+    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    replaced = False
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*default_chain\s*:", line):
+            eol = "\n" if line.endswith("\n") else ""
+            lines[i] = f"default_chain: {chain}{eol}"
+            replaced = True
+            break
+    if not replaced:
+        lines.insert(0, f"default_chain: {chain}\n")
+    save_yaml_atomic(p, "".join(lines))
 
 
 # ---------------------------------------------------------------------------
@@ -372,13 +434,13 @@ def init_home() -> list[str]:
     for kind, dest in (("config", config_path()), ("policy", policy_path())):
         if dest.exists():
             results.append(f"  已存在, 跳过: {dest}")
+            _chmod_600(dest)  # 顺手收紧老安装的权限
         else:
             src = template_path(kind)
             if src.exists():
                 with open(src, "r", encoding="utf-8") as f:
                     content = f.read()
-                with open(dest, "w", encoding="utf-8") as f:
-                    f.write(content)
+                save_yaml_atomic(dest, content)
                 results.append(f"  已生成: {dest}")
             else:
                 results.append(f"  [警告] 模板缺失, 跳过: {dest}")

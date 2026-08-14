@@ -85,6 +85,116 @@ class TestConfig:
 
 
 # ---------------------------------------------------------------------------
+# rpc_url 环境变量展开 —— 私有 RPC 的 API key 不落配置文件
+# ---------------------------------------------------------------------------
+
+class TestRpcEnvExpansion:
+    def test_env_var_expanded(self, tmp_wafa_home, monkeypatch):
+        monkeypatch.setenv("WAFA_TEST_RPC_KEY", "s3cret-key")
+        cfg = {
+            "chains": {
+                "base": {
+                    "chain_id": 8453,
+                    "rpc_url": "https://base.g.alchemy.com/v2/${WAFA_TEST_RPC_KEY}",
+                }
+            }
+        }
+        cc = store.get_chain_config(cfg, "base")
+        assert cc["rpc_url"] == "https://base.g.alchemy.com/v2/s3cret-key"
+
+    def test_unset_env_var_raises(self, tmp_wafa_home, monkeypatch):
+        monkeypatch.delenv("WAFA_TEST_MISSING_KEY", raising=False)
+        cfg = {
+            "chains": {
+                "base": {
+                    "chain_id": 8453,
+                    "rpc_url": "https://base.g.alchemy.com/v2/${WAFA_TEST_MISSING_KEY}",
+                }
+            }
+        }
+        with pytest.raises(ValueError, match="WAFA_TEST_MISSING_KEY"):
+            store.get_chain_config(cfg, "base")
+
+    def test_plain_url_untouched(self, tmp_wafa_home):
+        cfg = {
+            "chains": {
+                "base": {"chain_id": 8453, "rpc_url": "https://mainnet.base.org"}
+            }
+        }
+        cc = store.get_chain_config(cfg, "base")
+        assert cc["rpc_url"] == "https://mainnet.base.org"
+
+    def test_expand_helper_multiple_vars(self, monkeypatch):
+        monkeypatch.setenv("K1", "a")
+        monkeypatch.setenv("K2", "b")
+        assert store.expand_env_placeholders("${K1}/${K2}") == "a/b"
+
+
+# ---------------------------------------------------------------------------
+# set_default_chain —— 行级替换, 保留注释与其他配置
+# ---------------------------------------------------------------------------
+
+class TestSetDefaultChain:
+    def test_updates_value_preserves_comments(self, tmp_wafa_home):
+        text = (
+            "# 顶部注释\n"
+            "default_chain: base\n"
+            "\n"
+            "chains:  # 链列表注释\n"
+            "  base:\n"
+            "    chain_id: 8453\n"
+            "  base-sepolia:\n"
+            "    chain_id: 84532\n"
+        )
+        store.save_yaml_atomic(store.config_path(), text)
+        store.set_default_chain("base-sepolia")
+        new_text = store.config_path().read_text(encoding="utf-8")
+        assert "default_chain: base-sepolia" in new_text
+        assert "# 顶部注释" in new_text
+        assert "# 链列表注释" in new_text
+        assert "chain_id: 8453" in new_text
+        # 重新加载应生效
+        assert store.load_config()["default_chain"] == "base-sepolia"
+
+    def test_inserts_when_missing(self, tmp_wafa_home):
+        store.save_yaml_atomic(store.config_path(), "chains: {}\n")
+        store.set_default_chain("base")
+        assert "default_chain: base" in store.config_path().read_text(encoding="utf-8")
+
+    def test_missing_config_raises(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("WAFA_HOME", str(tmp_path / "empty"))
+        with pytest.raises(FileNotFoundError):
+            store.set_default_chain("base")
+
+
+# ---------------------------------------------------------------------------
+# 敏感文件权限 —— 600 仅所有者可读写(Unix; Windows chmod 语义有限, 跳过)
+# ---------------------------------------------------------------------------
+
+import sys as _sys
+
+
+@pytest.mark.skipif(
+    _sys.platform == "win32",
+    reason="Windows 无 POSIX 权限位, chmod 仅切换只读标志",
+)
+class TestSensitiveFilePermissions:
+    def _assert_600(self, path: Path):
+        mode = path.stat().st_mode & 0o777
+        assert mode == 0o600, f"{path} 权限 {oct(mode)}, 应为 600"
+
+    def test_state_file_600(self, tmp_wafa_home):
+        store.save_state({"daily": {}})
+        self._assert_600(store.state_path())
+
+    def test_config_and_policy_600_after_init(self, tmp_wafa_home):
+        # tmp_wafa_home 已 init; 重新跑一遍确保已存在文件也被收紧
+        store.init_home()
+        self._assert_600(store.config_path())
+        self._assert_600(store.policy_path())
+
+
+# ---------------------------------------------------------------------------
 # 通用 KV 状态 —— store 只提供原子读写, 不感知计数语义
 # (日累计/速率窗口的测试见 test_policy.py::TestPolicyState)
 # ---------------------------------------------------------------------------
