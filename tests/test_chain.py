@@ -1,14 +1,15 @@
 """
-chain.py 测试 —— send() 接口的完整覆盖。
+chain.py tests — full coverage of the send() interface.
 
-使用 EthereumTesterProvider(内存 EVM, 无需外部 RPC)测试 send() 的:
-  - 原生币转账成功(success)
-  - ERC-20 转账成功(success)
-  - 地址非法抛异常
-  - 链上回退(failed, receipt.status==0)
-  - 余额不足时的失败路径
+Using EthereumTesterProvider (in-memory EVM, no external RPC) to test send():
+  - native coin transfer succeeds (success)
+  - ERC-20 transfer succeeds (success)
+  - an invalid address raises
+  - on-chain revert (failed, receipt.status==0)
+  - the failure path when the balance is insufficient
 
-这些是处理真钱的代码, 必须通过 send() 的接口(而非 mock)验证。
+This code handles real money, so it must be verified through the send()
+interface (not mocks).
 """
 from __future__ import annotations
 
@@ -23,12 +24,12 @@ from web3.providers.eth_tester import EthereumTesterProvider
 import chain as chain_mod
 import erc20
 
-# 静默 eth-tester/py-evm 的 DeprecationWarning 噪音
+# Silence eth-tester/py-evm DeprecationWarning noise
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
 # ---------------------------------------------------------------------------
-# MockERC20 合约源码(测试用, 6 位精度, 初始余额给部署者)
+# MockERC20 contract source (test-only, 6 decimals, initial balance to the deployer)
 # ---------------------------------------------------------------------------
 
 _MOCK_ERC20_SRC = """
@@ -54,12 +55,12 @@ contract MockERC20 {
 
 
 # ---------------------------------------------------------------------------
-# Fixtures: 内存 EVM + 资助账户 + 部署 ERC-20
+# Fixtures: in-memory EVM + funded account + deployed ERC-20
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
 def tester_w3():
-    """内存 EVM, 已连接。chain_config 的 chain_id 与 tester 一致。"""
+    """An in-memory EVM, already connected. chain_config's chain_id matches the tester."""
     w3 = Web3(EthereumTesterProvider())
     chain_config = {
         "chain_id": w3.eth.chain_id,
@@ -72,16 +73,16 @@ def tester_w3():
 
 @pytest.fixture
 def funded_account(tester_w3):
-    """一个有余额的测试账户(从 tester 创世账户转 ETH 进来)。"""
+    """A test account with a balance (ETH transferred in from a tester genesis account)."""
     w3, _ = tester_w3
     acct = Account.create()
-    # 从创世 coinbase 转 5 ETH 到测试账户
+    # transfer 5 ETH from the genesis coinbase to the test account
     w3.eth.send_transaction({
         "to": acct.address,
         "from": w3.eth.accounts[0],
         "value": Web3.to_wei(5, "ether"),
     })
-    # 再发一笔空交易推进 receipt(tester 需要显式出块)
+    # send one more empty transaction to advance the receipt (tester mines explicitly)
     w3.eth.wait_for_transaction_receipt(
         w3.eth.send_transaction({"to": acct.address, "from": w3.eth.accounts[0], "value": 0})
     )
@@ -90,9 +91,9 @@ def funded_account(tester_w3):
 
 @pytest.fixture
 def mock_token(tester_w3, funded_account):
-    """部署一个 MockERC20 合约, 返回 (erc20.Token, abi, contract_address)。
+    """Deploy a MockERC20 contract and return (erc20.Token, abi, contract_address).
 
-    部署者(funded_account)持有全部代币初始余额。
+    The deployer (funded_account) holds the full initial token supply.
     """
     w3, _ = tester_w3
     compiled = solcx.compile_source(
@@ -112,24 +113,24 @@ def mock_token(tester_w3, funded_account):
     receipt = w3.eth.wait_for_transaction_receipt(
         w3.eth.send_raw_transaction(signed.raw_transaction)
     )
-    assert receipt.status == 1, "MockERC20 部署失败"
+    assert receipt.status == 1, "MockERC20 deployment failed"
     token_address = receipt.contractAddress
     token = erc20.Token(address=token_address, decimals=6)
     return token, cd["abi"], token_address
 
 
 def _recipient(tester_w3):
-    """一个干净的收款地址(新创建, 无余额)。"""
+    """A clean recipient address (newly created, zero balance)."""
     return Account.create().address
 
 
 # ---------------------------------------------------------------------------
-# send() — 原生币
+# send() — native coin
 # ---------------------------------------------------------------------------
 
 class TestSendNative:
     def test_success(self, tester_w3, funded_account):
-        """原生币转账: receipt.ok == True, status == 'success'。"""
+        """Native coin transfer: receipt.ok == True, status == 'success'."""
         w3, cc = tester_w3
         to = _recipient(tester_w3)
         receipt = chain_mod.send(
@@ -139,19 +140,20 @@ class TestSendNative:
         assert receipt.status == "success"
         assert receipt.tx_hash.startswith("0x")
         assert receipt.block_number is not None
-        assert receipt.gas_used == 21000  # 原生转账固定 21000
+        assert receipt.gas_used == 21000  # native transfers are a fixed 21000
         assert receipt.explorer_url is not None
-        # 余额确实转移了(收款方从 0 变为 0.1 ETH)
+        # the balance really moved (the recipient went from 0 to 0.1 ETH)
         assert w3.eth.get_balance(to) == Web3.to_wei(0.1, "ether")
 
     def test_invalid_address_raises(self, tester_w3, funded_account):
-        """非法地址在广播前抛 ValueError, 不接触私钥签名流程之外的东西。"""
+        """An invalid address raises ValueError before broadcast, without touching
+        anything beyond the private-key signing flow."""
         w3, cc = tester_w3
-        with pytest.raises(ValueError, match="非法收款地址"):
+        with pytest.raises(ValueError, match="invalid recipient address"):
             chain_mod.send(w3, cc, funded_account, "0xnotanaddress", 0.01)
 
     def test_explorer_url_from_config(self, tester_w3, funded_account):
-        """explorer_url 从 chain_config['explorer'] 派生。"""
+        """explorer_url is derived from chain_config['explorer']."""
         w3, cc = tester_w3
         to = _recipient(tester_w3)
         receipt = chain_mod.send(w3, cc, funded_account, to, 0.01, receipt_timeout=10)
@@ -165,7 +167,7 @@ class TestSendNative:
 
 class TestSendToken:
     def test_success(self, tester_w3, funded_account, mock_token):
-        """ERC-20 转账: receipt.ok == True, 代币余额确实转移。"""
+        """ERC-20 transfer: receipt.ok == True, the token balance really moved."""
         w3, cc = tester_w3
         token, abi, token_addr = mock_token
         to = _recipient(tester_w3)
@@ -174,16 +176,16 @@ class TestSendToken:
         )
         assert receipt.ok
         assert receipt.status == "success"
-        assert receipt.gas_used > 21000  # ERC-20 transfer 比原生转账贵
+        assert receipt.gas_used > 21000  # ERC-20 transfer costs more than a native transfer
 
-        # 验证代币余额确实转移了 5 个 token(6 位精度 = 5000000 最小单位)
+        # verify the token balance really moved by 5 tokens (6 decimals = 5000000 base units)
         contract = w3.eth.contract(
             address=Web3.to_checksum_address(token_addr), abi=abi
         )
         assert contract.functions.balanceOf(to).call() == 5_000_000
 
     def test_token_decimals_conversion(self, tester_w3, funded_account, mock_token):
-        """amount_human=5.0 + decimals=6 → 链上转移 5000000 最小单位。"""
+        """amount_human=5.0 + decimals=6 -> 5000000 base units transferred on-chain."""
         w3, cc = tester_w3
         token, abi, token_addr = mock_token
         to = _recipient(tester_w3)
@@ -196,18 +198,21 @@ class TestSendToken:
 
 
 # ---------------------------------------------------------------------------
-# send() — 链上失败
+# send() — on-chain failure
 # ---------------------------------------------------------------------------
 
 class TestSendFailure:
     def test_revert_raises_at_estimate(self, tester_w3, funded_account):
-        """合约 revert 在 estimate_gas 阶段被捕获, send() 抛异常(广播前失败)。
+        """A contract revert is caught during estimate_gas, and send() raises
+        (failing before broadcast).
 
-        部署一个 transfer 永远 revert 的合约, send() 应在 build_transaction
-        (内部调 estimate_gas 模拟)时抛出, 而非广播后返回 failed receipt。
+        Deploy a contract whose transfer always reverts; send() should raise during
+        build_transaction (which internally simulates via estimate_gas) rather than
+        broadcast and return a failed receipt.
 
-        注: 真正的 status=0 receipt 出现在 estimate 通过但执行时回退的竞态
-        (如主网状态在 estimate 与打包间变化), tester 无法复现该竞态。
+        Note: a genuine status=0 receipt appears in the race where estimate passes
+        but execution reverts (e.g. mainnet state changes between estimate and
+        inclusion); the tester cannot reproduce that race.
         """
         w3, cc = tester_w3
         bad_src = """
@@ -237,11 +242,11 @@ class TestSendFailure:
         receipt = w3.eth.wait_for_transaction_receipt(
             w3.eth.send_raw_transaction(signed.raw_transaction)
         )
-        assert receipt.status == 1, "BadToken 部署失败"
+        assert receipt.status == 1, "BadToken deployment failed"
         token = erc20.Token(address=receipt.contractAddress, decimals=6)
 
         to = _recipient(tester_w3)
-        # transfer 永远 revert → estimate_gas 模拟时抛 → send() 抛异常
+        # transfer always reverts -> estimate_gas simulation raises -> send() raises
         with pytest.raises(Exception):
             chain_mod.send(
                 w3, cc, funded_account, to, 1.0, token=token, receipt_timeout=10
@@ -249,28 +254,29 @@ class TestSendFailure:
 
 
 # ---------------------------------------------------------------------------
-# 地址校验(EIP-55)与金额精确换算 —— 纯逻辑, 无需 EVM
+# Address validation (EIP-55) and exact amount conversion — pure logic, no EVM
 # ---------------------------------------------------------------------------
 
 class TestRecipientValidation:
     def test_invalid_address_raises(self):
-        with pytest.raises(ValueError, match="非法收款地址"):
+        with pytest.raises(ValueError, match="invalid recipient address"):
             chain_mod.validate_recipient("0xnotanaddress")
 
     def test_bad_checksum_rejected(self):
-        """混合大小写但校验和不符 → 拒绝(抄错地址的典型形态)"""
-        good = Account.create().address  # 合法 checksum 地址
-        # 翻转第一个字母的大小写: 保持混合大小写, 但必然偏离唯一合法校验和
+        """Mixed case with a wrong checksum -> rejected (the classic typo shape)"""
+        good = Account.create().address  # a valid checksum address
+        # flip the case of the first letter: still mixed case, but necessarily off
+        # the one valid checksum
         i = next(k for k, ch in enumerate(good) if ch.isalpha())
         bad = good[:i] + (good[i].lower() if good[i].isupper() else good[i].upper()) + good[i + 1:]
         assert bad != good
-        assert Web3.is_address(bad)  # 格式仍合法
+        assert Web3.is_address(bad)  # format is still valid
         assert not Web3.is_checksum_address(bad)
         with pytest.raises(ValueError, match="EIP-55"):
             chain_mod.validate_recipient(bad)
 
     def test_lowercase_accepted_and_normalized(self):
-        """全小写(未携带校验信息)→ 接受并归一化为 checksum"""
+        """All-lowercase (no checksum info) -> accepted and normalized to checksum"""
         addr = "0x" + "ab" * 20
         result = chain_mod.validate_recipient(addr)
         assert result == Web3.to_checksum_address(addr)
@@ -280,10 +286,11 @@ class TestRecipientValidation:
         assert chain_mod.validate_recipient(addr) == addr
 
     def test_send_rejects_bad_checksum_before_broadcast(self, tester_w3, funded_account):
-        """send() seam 上拒绝校验和不符的地址, 不进入签名/广播流程"""
+        """send() rejects a wrong-checksum address at the seam, never entering
+        signing/broadcast"""
         w3, cc = tester_w3
         bad = Account.create().address
-        # 构造校验和不符的混合大小写地址: 改第一个字母的大小写
+        # build a wrong-checksum mixed-case address: change the case of the first letter
         i = next(k for k, ch in enumerate(bad) if ch.isalpha())
         bad = bad[:i] + (bad[i].lower() if bad[i].isupper() else bad[i].upper()) + bad[i + 1:]
         assert not Web3.is_checksum_address(bad)
@@ -293,7 +300,7 @@ class TestRecipientValidation:
 
 class TestBaseUnitsConversion:
     def test_exact_for_float_trap_values(self):
-        """float 直乘会算错的值, Decimal 换算必须精确"""
+        """Values that a direct float multiply gets wrong must be exact with Decimal"""
         assert chain_mod.to_base_units(0.1, 18) == 10 ** 17
         assert chain_mod.to_base_units(1.1, 18) == 11 * 10 ** 17
         assert chain_mod.to_base_units(0.3, 18) == 3 * 10 ** 17
@@ -303,12 +310,13 @@ class TestBaseUnitsConversion:
         assert chain_mod.to_base_units(0.000001, 6) == 1
 
     def test_float_math_would_fail(self):
-        """对照组: 旧 float 算法在 1.1 ETH 上偏差 128 wei(证明修复有必要)"""
+        """Control group: the old float algorithm is off by 128 wei on 1.1 ETH
+        (proving the fix was necessary)"""
         assert int(round(1.1 * 10 ** 18)) != 11 * 10 ** 17
 
 
 # ---------------------------------------------------------------------------
-# Receipt 值对象
+# Receipt value object
 # ---------------------------------------------------------------------------
 
 class TestReceipt:
@@ -331,7 +339,7 @@ class TestReceipt:
 
 
 # ---------------------------------------------------------------------------
-# Token 值对象
+# Token value object
 # ---------------------------------------------------------------------------
 
 class TestToken:
@@ -342,12 +350,12 @@ class TestToken:
 
 
 # ---------------------------------------------------------------------------
-# 离线交易构造(保留: 无需 EVM 即可验证的纯逻辑)
+# Offline transaction construction (kept: pure logic verifiable without an EVM)
 # ---------------------------------------------------------------------------
 
 class TestNativeTxConstruction:
     def test_native_tx_signed_correctly(self):
-        """构造 EIP-1559 原生币交易, 本地签名后校验字段"""
+        """Build an EIP-1559 native-coin transaction, sign locally, and check the fields"""
         acct = Account.create()
         to = "0x" + "11" * 20
         value = Web3.to_wei(0.01, "ether")
@@ -365,7 +373,7 @@ class TestNativeTxConstruction:
         }
         signed = Web3().eth.account.sign_transaction(tx, acct.key)
 
-        # 签名产物应含 raw_transaction 与 hash
+        # the signed artifact should carry raw_transaction and hash
         assert hasattr(signed, "raw_transaction")
         assert hasattr(signed, "hash")
         assert isinstance(signed.raw_transaction, (bytes, bytearray))
@@ -373,6 +381,6 @@ class TestNativeTxConstruction:
         assert len(signed.hash) == 32
 
     def test_tx_value_conversion(self):
-        """0.01 ETH 应正确换算为 10^16 wei"""
+        """0.01 ETH should convert correctly to 10^16 wei"""
         value_wei = int(0.01 * 10 ** 18)
         assert value_wei == 10 ** 16

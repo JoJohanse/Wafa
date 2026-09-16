@@ -1,16 +1,22 @@
 # =============================================================================
-# Wafa 运行时配置模板
+# Wafa runtime configuration template
 # =============================================================================
-# 复制此文件到 ~/.wafa/config.yaml 后按需修改。
-# wafa init 命令会自动完成此复制。
+# Copy this file to ~/.wafa/config.yaml and adjust as needed.
+# The `wafa init` command performs this copy automatically.
 # =============================================================================
 
-# 当前使用的链(对应下方 chains 的 key)
+# UI language for all user-facing messages: "en" (default) or "zh".
+# Can also be set at install time via `wafa.py setup --lang en|zh`,
+# or per-run with the WAFA_LANG environment variable.
+language: en
+
+# Chain currently in use (must match one of the keys under `chains` below)
 default_chain: base
 
 # ---------------------------------------------------------------------------
-# 支持的链: 每个 key 是链的别名, 包含 RPC 端点与元数据
-# RPC 可用公共端点(开发)或私有端点(Alchemy/Infura, 生产推荐)
+# Supported chains: each key is a chain alias holding the RPC endpoint
+# and metadata. Use a public endpoint (development) or a private one
+# (Alchemy/Infura — recommended for production).
 # ---------------------------------------------------------------------------
 chains:
   ethereum:
@@ -49,7 +55,8 @@ chains:
     native_decimals: 18
 
 # ---------------------------------------------------------------------------
-# 常用 ERC-20 代币地址(按链), 便于 --token usdc 直接引用
+# Frequently used ERC-20 token addresses (per chain), so `--token usdc`
+# can be used directly
 # ---------------------------------------------------------------------------
 tokens:
   base:
@@ -61,14 +68,14 @@ tokens:
       address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
       decimals: 6
   base-sepolia:
-    # 测试网 USDC 可自行部署或使用水龙头; 此处留空
+    # Testnet USDC: deploy your own or use a faucet; left empty here
     {}
 
 # ---------------------------------------------------------------------------
-# 交易参数默认值
+# Transaction defaults
 # ---------------------------------------------------------------------------
 tx_defaults:
-  # Gas 估算上浮系数, 防止 Gas 波动导致失败
+  # Gas estimate headroom multiplier, to absorb gas volatility
   gas_multiplier: 1.1
-  # 转账等待超时(秒)
+  # How long to wait for a transaction receipt (seconds)
   receipt_timeout: 120

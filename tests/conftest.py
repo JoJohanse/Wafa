@@ -1,8 +1,9 @@
 """
-Wafa 测试通用 fixtures。
+Wafa shared test fixtures.
 
-核心: 每个测试用独立的临时 WAFA_HOME, 绝不触碰用户真实 ~/.wafa。
-所有测试通过 monkeypatch WAFA_HOME 环境变量隔离。
+Core rule: every test uses an isolated temporary WAFA_HOME and never touches the
+user's real ~/.wafa. All tests isolate state by monkeypatching the WAFA_HOME
+environment variable.
 """
 from __future__ import annotations
 
@@ -12,27 +13,52 @@ from pathlib import Path
 
 import pytest
 
-# 把 scripts/ 加入 sys.path, 使测试可直接 import 各模块
+# Pin the whole suite to English: the WAFA_LANG env var outranks config.yaml in
+# i18n.resolve_language(), so a dev machine whose ~/.wafa/config.yaml says
+# `language: zh` cannot make the English assertions flake. Tests that exercise
+# zh behavior monkeypatch WAFA_LANG; config-file-resolution tests delenv it.
+os.environ["WAFA_LANG"] = "en"
+
+# Add scripts/ to sys.path so tests can import the modules directly.
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
 
-# 一个通过密码强度校验的强密码, 测试中复用
+# A strong password that passes the strength check, reused across tests.
 STRONG_PW = "TestP@ssw0rd!"
+
+
+@pytest.fixture(autouse=True)
+def _reset_i18n_state():
+    """Never let one test leak a language override / stale cache into another.
+
+    i18n keeps process-global state (an explicit set_language() override and a
+    config.yaml lookup cache). Without this, a test that calls
+    i18n.set_language("zh") or edits config.yaml could change the language of
+    every test that runs after it. Clearing before and after each test keeps
+    language resolution deterministic regardless of test order.
+    """
+    import i18n
+
+    i18n.set_language(None)
+    i18n.reset_cache()
+    yield
+    i18n.set_language(None)
+    i18n.reset_cache()
 
 
 @pytest.fixture
 def tmp_wafa_home(tmp_path, monkeypatch):
     """
-    为每个测试创建独立的 WAFA_HOME(临时目录), 并初始化。
-    测试结束后 tmp_path 由 pytest 自动清理。
+    Create an isolated WAFA_HOME (temporary directory) for each test and
+    initialize it. pytest cleans up tmp_path afterwards.
     """
     home = tmp_path / "wafa_home"
     home.mkdir()
     monkeypatch.setenv("WAFA_HOME", str(home))
 
-    # 延迟 import, 确保 monkeypatch 先生效
+    # Import lazily so monkeypatch takes effect first.
     import store
     store.init_home()
 
@@ -41,7 +67,7 @@ def tmp_wafa_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def fresh_state(tmp_wafa_home):
-    """提供已初始化、状态为空的隔离环境。"""
+    """Provide an initialized, isolated environment with empty state."""
     import store
     store.save_state({})
     return tmp_wafa_home
@@ -49,7 +75,7 @@ def fresh_state(tmp_wafa_home):
 
 @pytest.fixture
 def strict_policy(tmp_wafa_home):
-    """写入一份带严格限额的策略, 供策略测试使用。"""
+    """Write a strict-limit policy for the policy tests."""
     import yaml
     import store
 
@@ -74,7 +100,7 @@ def strict_policy(tmp_wafa_home):
     return policy
 
 
-# 测试用地址: 白名单内的合法地址
+# Test address: a valid address inside the whitelist
 WHITELIST_ADDR = "0x" + "11" * 20
-# 测试用地址: 白名单外的地址
+# Test address: an address outside the whitelist
 OTHER_ADDR = "0x" + "22" * 20

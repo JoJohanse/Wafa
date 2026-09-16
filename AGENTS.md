@@ -25,7 +25,8 @@ wafa/
 │   ├── chain.py       # chain interaction: connect, balance, EIP-1559 sign+broadcast (local sign, EIP-55 checks, Decimal amounts)
 │   ├── erc20.py       # ERC-20 resolver: alias/address → Token(address, decimals); unknown address queries on-chain decimals()
 │   ├── policy.py      # policy engine: pre-sign interception (limits/rate/whitelist/purpose/kill_switch)
-│   └── store.py       # storage layer: paths, config (rpc_url ${ENV} expansion), state, audit log (no key material)
+│   ├── store.py       # storage layer: paths, config (rpc_url ${ENV} expansion), state, audit log (no key material)
+│   └── i18n.py        # bilingual message catalog (en default / zh); lowest layer, imports no project modules
 ├── tests/            # pytest tests, isolated WAFA_HOME (see conftest.py)
 ├── config/           # config.example.yaml / policy.example.yaml templates (init copies to ~/.wafa/)
 ├── references/        # security.md advanced security (read on demand, not in SKILL.md body)
@@ -47,14 +48,15 @@ conda activate wafa
 pip install -r scripts/requirements.txt
 pip install -r scripts/requirements-dev.txt   # includes pytest
 
-# Run tests (all 181 pass without RPC access in the sandbox;
+# Run tests (the full suite passes without RPC access in the sandbox;
 # 2 permission-bit tests are skipped on Windows)
 python -m pytest
 python -m pytest tests/test_wallet.py -v      # single file
 
 # Invoke CLI directly (from repo root)
-python scripts/wafa.py setup                   # guided wizard (also: --network/--preset/--skip-wallet)
-python scripts/wafa.py init
+python scripts/wafa.py setup                   # guided wizard (also: --network/--preset/--skip-wallet/--lang en|zh)
+python scripts/wafa.py setup --lang zh         # same wizard in Chinese; persists language: zh to config.yaml
+python scripts/wafa.py init                    # manual init; also accepts --lang {en,zh}
 python scripts/wafa.py create --label main    # interactive password via getpass
 python scripts/wafa.py balance --token usdc
 python scripts/wafa.py audit verify           # audit hash-chain integrity check
@@ -77,8 +79,12 @@ networked environment with `-m e2e`.
 
 2. **Layering is strictly one-directional:**
    - `wafa.py` (CLI) → wallet / chain / policy / erc20 → store
-   - `store.py` is the lowest layer; **it imports nothing from upper layers**
-     and never touches keys.
+   - `i18n.py` is the lowest layer (below `store.py`); **it imports nothing from
+     the project.** It deliberately duplicates store.py's `WAFA_HOME` path logic
+     (store imports i18n, so the reverse would be an import cycle) — sync
+     hazard: keep the two copies of the data-dir logic in sync if it changes.
+   - `store.py` imports `i18n` but nothing from upper layers; it never touches
+     keys.
    - `wallet.py` holds keys; `chain.py` holds RPC connections; the two do not
      depend on each other.
    - `erc20.py` resolves the `--token` argument into a `Token(address,
@@ -120,14 +126,22 @@ networked environment with `-m e2e`.
 
 - **Keys / private keys / mnemonics**: never write these into print / repr /
   log / json.dump. The audit log (`store.append_audit`) only records addresses,
-  amounts, purposes, tx hashes, and rejection reasons — **never put a key or
-  password into `**detail`.**
+  amounts, purposes, tx hashes, and rejection reason codes — **never put a key or
+  password into `**detail`.** The persisted rejection reason is always the
+  language-stable `Decision.code`, never the localized display text.
 - **Address case**: keystore filenames store the lowercase address while
   `Account.address` returns mixed-case checksum format; compare with `.lower()`
   in tests (see the historical bugfixes in `test_wallet.py` / `test_cli.py`).
 - **Config changes are live.** `config.yaml` / `policy.yaml` are copied by
   `init` from `config/` templates to `~/.wafa/`; user edits take effect
   immediately, no restart needed.
+- **i18n**: every new user-facing string goes through `t("ns.key", **kwargs)`
+  with both `en` and `zh` entries registered in that module's message table.
+  User data passes only via kwargs (never interpolated into templates), and
+  `t()` rejects sensitive kwargs (`password` / `private_key` / `mnemonic` /
+  ...) by design. Language resolution order: runtime override (`i18n.set_language`)
+  > `WAFA_LANG` env var > `language:` key in `~/.wafa/config.yaml` >
+  English (default).
 - **Bilingual docs**: `SKILL.md` / `README.md` / `AGENTS.md` = English
   (primary); `*_zh.md` = Chinese. When changing one, keep the other in sync;
   each file has a language-switch link at the top.

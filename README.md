@@ -13,6 +13,7 @@ Wafa gives your AI agent its own crypto wallet — create accounts, check balanc
 - 📤 **Safe transfers** — local signing + broadcast, private key never touches the RPC; EIP-1559 fee estimation
 - 🛡️ **Policy engine** — per-tx limit, daily cumulative, rate limit, recipient whitelist, purpose constraint, kill switch
 - 🧭 **Setup wizard** — `wafa setup` walks you through network selection, policy presets, and first wallet
+- 🌐 **Bilingual interface** — English by default; choose Chinese via the setup wizard, `--lang {en,zh}`, `WAFA_LANG`, or `config.yaml`
 - 📝 **Tamper-evident audit trail** — every action (including rejections) is hash-chained; `wafa audit verify` detects in-place tampering
 - 🔒 **Input hardening** — EIP-55 checksum enforcement on recipient addresses, exact `Decimal` amount conversion, address format validation before any file access
 - 🔗 **Multi-chain EVM** — Ethereum / Base / Polygon and testnets, configured out of the box
@@ -53,21 +54,23 @@ python scripts/wafa.py setup
 
 The wizard walks you through everything a fresh install needs:
 
-1. **Initialize** — creates `~/.wafa/` and copies config templates
-2. **Choose network** — lists mainnets/testnets and recommends a testnet (e.g. Base Sepolia) for a first run
-3. **Pick a policy preset** — `conservative` / `balanced` / `relaxed` spending limits (editable later in `~/.wafa/policy.yaml`)
-4. **Create your first wallet** — optional; prompts for a keystore password
-5. **Next steps** — faucet links, first balance check, first test transfer
+1. **Choose language** — `1. English (default)` / `2. 中文`; the choice is saved to `language:` in `~/.wafa/config.yaml`
+2. **Initialize** — creates `~/.wafa/` and copies config templates
+3. **Choose network** — lists mainnets/testnets and recommends a testnet (e.g. Base Sepolia) for a first run
+4. **Pick a policy preset** — `conservative` / `balanced` / `relaxed` spending limits (editable later in `~/.wafa/policy.yaml`)
+5. **Create your first wallet** — optional; prompts for a keystore password
+6. **Next steps** — faucet links, first balance check, first test transfer
 
 Scripted / agent-driven installs skip the prompts and take flags instead:
 
 ```bash
 python scripts/wafa.py setup --network base-sepolia --preset conservative --skip-wallet
+# add --lang zh (accepted by both setup and init) for Chinese output
 ```
 
-(No flags + non-interactive stdin ⇒ safe defaults: testnet + conservative preset, existing `policy.yaml` is never overwritten.)
+(No flags + non-interactive stdin ⇒ safe defaults: testnet + conservative preset, UI language English; existing `policy.yaml` is never overwritten.)
 
-Prefer manual setup? `python scripts/wafa.py init` still works — it just creates the directory and config templates.
+Prefer manual setup? `python scripts/wafa.py init` still works — it just creates the directory and config templates (it also accepts `--lang {en,zh}`).
 
 ### 4. Create a wallet (if you skipped it in the wizard)
 
@@ -112,8 +115,8 @@ The agent invokes the corresponding CLI command. See `SKILL.md`.
 
 | Command | What it does |
 |---------|--------------|
-| `setup` | Guided install: network → policy preset → first wallet (supports `--network/--preset/--skip-wallet`) |
-| `init` | Initialize directory and config (manual alternative to `setup`) |
+| `setup` | Guided install: language → network → policy preset → first wallet (supports `--network/--preset/--skip-wallet/--lang en\|zh`) |
+| `init` | Initialize directory and config (manual alternative to `setup`; accepts `--lang en\|zh`) |
 | `create --label <name>` | Create a new wallet |
 | `import --label <name>` | Import an existing private key (key read from stdin, never the command line) |
 | `list` | List local wallets |
@@ -129,10 +132,18 @@ Optional flags: `--chain base-sepolia` (switch chain), `--address 0x...` (pick w
 
 Two config files, copied from `config/` templates to `~/.wafa/` by `init`/`setup`:
 
-- **`config.yaml`** — chains and RPCs, token addresses, transaction defaults
+- **`config.yaml`** — chains and RPCs, token addresses, transaction defaults, UI language
 - **`policy.yaml`** — payment policy (limits, whitelist, rate limits, etc.)
 
 Edits take effect immediately — no restart needed.
+
+**UI language (English default / Chinese)**: all CLI output is bilingual. Set it one of these ways, highest precedence first:
+
+1. `WAFA_LANG` environment variable — per-run override: `WAFA_LANG=zh python scripts/wafa.py balance`
+2. `language: en|zh` in `~/.wafa/config.yaml` — persistent; written by `setup --lang` / `init --lang`, or edited by hand
+3. Nothing set ⇒ English
+
+The `setup` wizard asks for the language first when run interactively; a scripted, non-interactive install without `--lang` defaults to English.
 
 **Private RPC without leaking API keys**: `rpc_url` supports environment-variable expansion, so secrets stay out of config files:
 
@@ -164,13 +175,14 @@ wafa/
 │   ├── erc20.py                  # ERC-20 token resolution
 │   ├── policy.py                 # Policy engine
 │   ├── store.py                  # Storage layer (paths/config/state/audit hash chain)
+│   ├── i18n.py                   # Bilingual message catalog (English default, Chinese; lowest layer)
 │   └── requirements.txt          # Python dependencies
 ├── config/
 │   ├── config.example.yaml       # Config template
 │   └── policy.example.yaml       # Policy template
 ├── references/
 │   └── security.md               # Advanced security (read on demand)
-└── tests/                        # pytest suite (181 tests, isolated WAFA_HOME)
+└── tests/                        # pytest suite (isolated WAFA_HOME)
 ```
 
 ## Security

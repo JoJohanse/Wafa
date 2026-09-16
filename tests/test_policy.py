@@ -1,18 +1,24 @@
 """
-policy.py 测试 —— 策略引擎: 单笔/日累计/速率/白名单/用途/kill_switch。
-重点: 所有检查应在签名前拦截, 拒绝时不接触密钥。
+policy.py tests — policy engine: per-transaction / daily / rate / whitelist /
+purpose / kill_switch.
+Key point: every check must intercept before signing and must not touch keys on
+rejection.
+
+Every Decision also carries a language-stable `code` (persisted in the audit
+log), separate from the localized `reason` (terminal display only).
 """
 from __future__ import annotations
 
 import pytest
 
+import i18n
 import policy
 import store
 from conftest import WHITELIST_ADDR, OTHER_ADDR
 
 
 def ok_decision():
-    """构造一个合法的 baseline check, 测试在此基础上扰动。"""
+    """Build a legitimate baseline check that tests perturb from."""
     return policy.check(
         amount=0.01, to_address=WHITELIST_ADDR, reason="test", kind="native"
     )
@@ -20,49 +26,56 @@ def ok_decision():
 
 class TestPolicyBaseline:
     def test_legitimate_passes(self, strict_policy):
-        """白名单内 + 小额 + 有理由 → 通过"""
+        """In whitelist + small amount + with reason -> approved"""
         d = policy.check(0.01, WHITELIST_ADDR, "reason", "native")
         assert d.allowed
-        assert d.reason == "通过"
+        assert d.reason == "approved"
+        assert d.code == "ok"
 
 
 class TestPerTxLimit:
     def test_over_per_tx_native_rejected(self, strict_policy):
         d = policy.check(50, WHITELIST_ADDR, "reason", "native")
         assert not d.allowed
-        assert "单笔限额" in d.reason
+        assert d.detail["limit_type"] == "per_tx"
+        assert "per-transaction limit exceeded" in d.reason
+        assert d.code == "per_tx"
 
     def test_over_per_tx_token_rejected(self, strict_policy):
         d = policy.check(100, WHITELIST_ADDR, "reason", "token")
         assert not d.allowed
-        assert "单笔限额" in d.reason
+        assert d.detail["limit_type"] == "per_tx"
+        assert d.code == "per_tx"
 
     def test_at_limit_passes(self, strict_policy):
-        # 恰好等于上限 0.05 应通过
+        # exactly at the 0.05 cap should pass
         d = policy.check(0.05, WHITELIST_ADDR, "reason", "native")
         assert d.allowed
 
 
 class TestDailyLimit:
     def test_over_daily_rejected(self, strict_policy):
-        # 模拟今日已花费 0.48, 再花 0.05 超 0.5 上限
+        # simulate 0.48 already spent today; spending 0.05 more exceeds the 0.5 cap
         import datetime
         today = datetime.date.today().isoformat()
         store.save_state({"daily": {today: {"native": 0.48, "token": 0.0}}})
         d = policy.check(0.05, WHITELIST_ADDR, "reason", "native")
         assert not d.allowed
-        assert "日累计" in d.reason
+        assert d.detail["limit_type"] == "daily"
+        assert "daily cumulative limit exceeded" in d.reason
+        assert d.code == "daily"
 
     def test_daily_accumulates(self, strict_policy):
-        # 直接注入日累计状态(绕过 record_outcome, 后者会同时记速率时间戳
-        # 触发 max_tx_per_minute; 这里只测日累计的累积与上限判断)
+        # inject daily state directly (bypassing record_outcome, which would also
+        # record a rate timestamp and trigger max_tx_per_minute; here we only test
+        # the daily accumulation and cap logic)
         import datetime
         today = datetime.date.today().isoformat()
         store.save_state({"daily": {today: {"native": 0.45, "token": 0.0}}})
-        # 累计 0.45, 再花 0.05: 合计 0.50 = 上限, 通过
+        # accumulated 0.45, spend 0.05 more: total 0.50 = cap, passes
         d1 = policy.check(0.05, WHITELIST_ADDR, "r", "native")
         assert d1.allowed
-        # 记录后累计 0.50, 再花 0.01: 合计 0.51 > 0.5, 拒
+        # after recording, accumulated 0.50; spend 0.01 more: total 0.51 > 0.5, rejected
         policy.record_outcome(0.05, "native")
         d2 = policy.check(0.01, WHITELIST_ADDR, "r", "native")
         assert not d2.allowed
@@ -73,21 +86,36 @@ class TestRateLimit:
         store.save_state({})
         for _ in range(5):
             policy.record_outcome(0.01, "native")
-        # 第 6 笔应被速率限制拦截
+        # the 6th transfer should be intercepted by the rate limit
         d = policy.check(0.01, WHITELIST_ADDR, "r", "native")
         assert not d.allowed
-        assert "速率限制" in d.reason
-        assert "60 秒" in d.reason
+        assert d.detail["limit_type"] == "rate_minute"
+        assert "rate limit triggered" in d.reason
+        assert "last 60 seconds" in d.reason
+        assert d.code == "rate_minute"
+
+    def test_hour_rate_exceeded(self, strict_policy):
+        # 50 timestamps older than 60s but inside the hour: the minute window is
+        # clear, the hour window (cap 50) is not
+        import time
+        store.save_state({"tx_timestamps": [time.time() - 120] * 50})
+        d = policy.check(0.01, WHITELIST_ADDR, "r", "native")
+        assert not d.allowed
+        assert d.detail["limit_type"] == "rate_hour"
+        assert "last hour" in d.reason
+        assert d.code == "rate_hour"
 
 
 class TestWhitelist:
     def test_non_whitelisted_rejected(self, strict_policy):
         d = policy.check(0.01, OTHER_ADDR, "reason", "native")
         assert not d.allowed
-        assert "白名单" in d.reason
+        assert d.detail["limit_type"] == "whitelist"
+        assert "recipient not in whitelist" in d.reason
+        assert d.code == "whitelist"
 
     def test_whitelist_disabled_allows_all(self, tmp_wafa_home):
-        """默认宽松策略白名单关闭, 任意地址应通过(其余不限)"""
+        """Default relaxed policy with whitelist off: any address should pass (nothing else limits it)"""
         import yaml
         pol = {
             "limits": {}, "rate_limit": {},
@@ -106,7 +134,9 @@ class TestReasonAndPurpose:
     def test_missing_reason_rejected(self, strict_policy):
         d = policy.check(0.01, WHITELIST_ADDR, None, "native")
         assert not d.allowed
-        assert "理由" in d.reason
+        assert d.detail["limit_type"] == "reason_required"
+        assert "missing transfer reason" in d.reason
+        assert d.code == "reason_required"
 
     def test_empty_reason_rejected(self, strict_policy):
         d = policy.check(0.01, WHITELIST_ADDR, "   ", "native")
@@ -123,12 +153,14 @@ class TestReasonAndPurpose:
         with open(store.policy_path(), "w") as f:
             yaml.dump(pol, f)
         store.save_state({})
-        # 合法用途
+        # allowed purpose
         assert policy.check(0.01, OTHER_ADDR, "api_access", "native").allowed
-        # 非法用途
+        # disallowed purpose
         d = policy.check(0.01, OTHER_ADDR, "gambling", "native")
         assert not d.allowed
-        assert "用途" in d.reason
+        assert d.detail["limit_type"] == "purpose"
+        assert "purpose not in allowlist" in d.reason
+        assert d.code == "purpose"
 
 
 class TestKillSwitch:
@@ -137,10 +169,50 @@ class TestKillSwitch:
         strict_policy["kill_switch"] = True
         with open(store.policy_path(), "w") as f:
             yaml.dump(strict_policy, f)
-        # 即便其余条件全合法, kill_switch 一票否决
+        # even when every other condition is legitimate, kill_switch vetoes
         d = policy.check(0.01, WHITELIST_ADDR, "reason", "native")
         assert not d.allowed
-        assert "kill_switch" in d.reason
+        assert "kill switch is enabled" in d.reason
+        assert d.code == "kill_switch"
+
+
+class TestDecisionCode:
+    """Decision.code is language-stable (persisted in the audit log), while
+    Decision.reason is localized and meant for terminal display only."""
+
+    def test_code_stable_while_reason_is_localized(self, strict_policy, monkeypatch):
+        d_en = policy.check(50, WHITELIST_ADDR, "reason", "native")
+        assert d_en.code == "per_tx"
+        assert "per-transaction limit exceeded" in d_en.reason
+
+        monkeypatch.setenv("WAFA_LANG", "zh")
+        i18n.reset_cache()
+        d_zh = policy.check(50, WHITELIST_ADDR, "reason", "native")
+        assert d_zh.code == d_en.code == "per_tx"  # code does not move with language
+        assert d_zh.reason != d_en.reason          # the human text does
+        assert "超过单笔限额" in d_zh.reason
+
+    def test_kill_switch_code_stable_across_languages(self, strict_policy, monkeypatch):
+        import yaml
+        strict_policy["kill_switch"] = True
+        with open(store.policy_path(), "w") as f:
+            yaml.dump(strict_policy, f)
+        d_en = policy.check(0.01, WHITELIST_ADDR, "reason", "native")
+        monkeypatch.setenv("WAFA_LANG", "zh")
+        i18n.reset_cache()
+        d_zh = policy.check(0.01, WHITELIST_ADDR, "reason", "native")
+        assert d_en.code == d_zh.code == "kill_switch"
+        assert d_en.reason != d_zh.reason
+
+    def test_allowed_code_is_ok_in_both_languages(self, strict_policy, monkeypatch):
+        d_en = policy.check(0.01, WHITELIST_ADDR, "r", "native")
+        assert d_en.allowed and d_en.code == "ok"
+
+        monkeypatch.setenv("WAFA_LANG", "zh")
+        i18n.reset_cache()
+        d_zh = policy.check(0.01, WHITELIST_ADDR, "r", "native")
+        assert d_zh.allowed and d_zh.code == "ok"
+        assert d_zh.reason == "通过"
 
 
 class TestDecisionObject:
@@ -149,23 +221,23 @@ class TestDecisionObject:
         assert bool(d) is True
 
     def test_decision_bool_false(self, strict_policy):
-        d = policy.check(50, WHITELIST_ADDR, "r", "native")  # 超单笔
+        d = policy.check(50, WHITELIST_ADDR, "r", "native")  # over per-tx
         assert bool(d) is False
 
 
 # ---------------------------------------------------------------------------
-# 策略配置读取 —— load_policy 从 store 迁入 policy
+# Policy config loading — load_policy moved from store into policy
 # ---------------------------------------------------------------------------
 
 class TestLoadPolicy:
     def test_load_policy_exists(self, tmp_wafa_home):
         pol = policy.load_policy()
-        # init 复制的策略含 limits/safety 等键
+        # the policy copied by init contains limits/safety keys
         assert "limits" in pol
         assert "safety" in pol
 
     def test_load_policy_missing_returns_relaxed(self, tmp_path, monkeypatch):
-        # 无 policy.yaml 时返回宽松兜底(不阻断)
+        # with no policy.yaml, return the relaxed fallback (non-blocking)
         monkeypatch.setenv("WAFA_HOME", str(tmp_path / "empty"))
         pol = policy.load_policy()
         assert pol["kill_switch"] is False
@@ -173,9 +245,9 @@ class TestLoadPolicy:
 
 
 # ---------------------------------------------------------------------------
-# 计数状态 —— policy 拥有日累计与速率窗口, 通过 store 的 KV 持久化
-# 测试通过 policy 的公开接口(record_outcome / get_daily_spent /
-# count_tx_in_window)验证, 不直接操作内部结构。
+# Counter state — policy owns the daily cumulative and rate window, persisted via
+# store's KV. Tests go through policy's public interface (record_outcome /
+# get_daily_spent / count_tx_in_window) and never touch internal structures.
 # ---------------------------------------------------------------------------
 
 class TestPolicyState:
@@ -191,14 +263,14 @@ class TestPolicyState:
         assert policy.get_daily_spent("token") == pytest.approx(5.0)
 
     def test_record_outcome_rounding(self, fresh_state):
-        # 浮点累计应保留 8 位小数精度
+        # float accumulation should keep 8 decimal places of precision
         policy.record_outcome(0.33333333, "native")
         assert policy.get_daily_spent("native") == pytest.approx(0.33333333, abs=1e-8)
 
     def test_record_outcome_appends_timestamp(self, fresh_state):
         policy.record_outcome(0.01, "native")
         policy.record_outcome(0.01, "native")
-        # 两次成功发送 → 两个时间戳, 落在最近 60 秒窗口内
+        # two successful sends -> two timestamps, both inside the last-60s window
         assert policy.count_tx_in_window(60) == 2
 
     def test_count_tx_in_window(self, fresh_state):
@@ -207,12 +279,12 @@ class TestPolicyState:
         assert policy.count_tx_in_window(60) == 3
 
     def test_count_tx_in_window_excludes_old(self, fresh_state):
-        # 直接注入一个 2 小时前的旧时间戳(record_outcome 只记 time.time(),
-        # 无法造旧数据; 这里测的是读取过滤, 用 store 的 KV 构造 precondition)
+        # inject a timestamp from 2 hours ago directly (record_outcome only ever
+        # records time.time(), so old data cannot be produced through it; this
+        # tests read filtering with a precondition built via store's KV)
         import time
         store.save_state({
             "tx_timestamps": [time.time() - 7200, time.time(), time.time()]
         })
-        # 最近 60 秒内只有 2 笔
+        # only 2 transfers fall within the last 60 seconds
         assert policy.count_tx_in_window(60) == 2
-

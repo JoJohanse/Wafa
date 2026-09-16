@@ -1,65 +1,71 @@
 # =============================================================================
-# Wafa 策略配置模板
+# Wafa policy configuration template
 # =============================================================================
-# 复制此文件到 ~/.wafa/policy.yaml 后按需修改。
-# wafa init 命令会自动完成此复制。
+# Copy this file to ~/.wafa/policy.yaml and adjust as needed.
+# The `wafa init` command performs this copy automatically.
 #
-# 所有金额按"人类可读单位"填写:
-#   - 原生币(native): ETH 单位, 如 0.05
-#   - 代币(token):   USDC 单位, 如 10 (会按 token_decimals 自动换算)
+# All amounts are in "human-readable units":
+#   - native: ETH units, e.g. 0.05
+#   - token:  USDC units, e.g. 10 (converted using the token's decimals)
 # =============================================================================
 
-# 默认/当前使用的链(对应 config.yaml 中 chains 的 key)
+# Default/current chain (must match a key under `chains` in config.yaml)
 default_chain: base
 
 # ---------------------------------------------------------------------------
-# 限额控制
+# Limits
 # ---------------------------------------------------------------------------
 limits:
-  # 单笔上限: 任一方向的单次转账不得超过此值
-  max_per_tx_native: 0.05        # 单笔原生币上限 (ETH)
-  max_per_tx_token: 10           # 单笔代币上限  (USDC)
+  # Per-transaction cap: no single transfer may exceed this amount
+  max_per_tx_native: 0.05        # per-tx native cap (ETH)
+  max_per_tx_token: 10           # per-tx token cap (USDC)
 
-  # 日累计上限: 当日所有成功转账之和不得超过此值(每日 0 点按本地时间重置)
-  daily_limit_native: 0.5        # 日累计原生币上限 (ETH)
-  daily_limit_token: 100         # 日累计代币上限  (USDC)
+  # Daily cumulative cap: the sum of all successful transfers on a day may
+  # not exceed this (resets at local midnight)
+  daily_limit_native: 0.5        # daily native cap (ETH)
+  daily_limit_token: 100         # daily token cap (USDC)
 
 # ---------------------------------------------------------------------------
-# 速率限制: 防止 Agent 失控高频转账
+# Rate limits: prevents an out-of-control agent from rapid-fire transfers
 # ---------------------------------------------------------------------------
 rate_limit:
-  max_tx_per_minute: 5           # 每分钟最多 5 笔(滑动窗口)
-  max_tx_per_hour: 50            # 每小时最多 50 笔
+  max_tx_per_minute: 5           # at most 5 transfers per minute (sliding window)
+  max_tx_per_hour: 50            # at most 50 transfers per hour
 
 # ---------------------------------------------------------------------------
-# 收款白名单
+# Recipient whitelist
 # ---------------------------------------------------------------------------
 whitelist:
-  enabled: false                 # MVP 默认关闭, 开启后只允许向列表内地址转账
+  enabled: false                 # off by default; when on, only whitelisted
+                                 # addresses may receive transfers
   addresses:
     # - "0xRecipientA..."
     # - "0xRecipientB..."
 
 # ---------------------------------------------------------------------------
-# 用途/理由约束
+# Purpose / reason constraints
 # ---------------------------------------------------------------------------
 safety:
-  require_reason: true           # 转账必须附 --reason, 否则拒绝
-  allowed_purposes: []           # 空 = 不限制用途文本; 填写则 reason 必须命中其一
+  require_reason: true           # transfers must include --reason or they are rejected
+  allowed_purposes: []            # empty = any reason text allowed; when set,
+                                 # the reason must match one of the entries
   # allowed_purposes:
   #   - "402_http_payment"
   #   - "api_access"
   #   - "data_purchase"
 
 # ---------------------------------------------------------------------------
-# 紧急停止: 设为 true 后所有转账立即被拒绝(不改代码的 kill switch)
+# Emergency stop: set to true and every transfer is rejected immediately
+# (a kill switch that requires no code changes)
 # ---------------------------------------------------------------------------
 kill_switch: false
 
 # ---------------------------------------------------------------------------
-# 解锁失败节流: 防止反复试密码(被入侵的 agent 可循环调 send 试密)
-# 达到 max_attempts 后锁定 lockout_seconds 秒, 锁定期内拒绝解锁
+# Unlock throttling: prevents repeated password guessing (a compromised
+# agent could loop over send to brute-force the keystore password).
+# After max_attempts consecutive failures the wallet stays locked for
+# lockout_seconds, and unlock is refused during the lockout.
 # ---------------------------------------------------------------------------
 unlock_throttle:
-  max_attempts: 5         # 连续失败 N 次后开始锁定
-  lockout_seconds: 300    # 锁定 5 分钟
+  max_attempts: 5         # start locking after N consecutive failures
+  lockout_seconds: 300    # lock for 5 minutes

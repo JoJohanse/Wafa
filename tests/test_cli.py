@@ -1,15 +1,17 @@
 """
-wafa.py CLI 测试 —— 参数解析、子命令分发、import 不接受位置参数、help 输出。
+wafa.py CLI tests — argument parsing, subcommand dispatch, import rejecting a
+positional argument, help output.
 
-注: 涉及密码输入的命令(create/import/send 的真实执行)依赖 getpass,
-   在非 TTY 下会阻塞, 故本文件只测 argparse 行为与不触发 getpass 的路径。
-   密码相关的功能已在 test_wallet.py 通过直接调用验证。
+Note: commands that read a password (real execution of create/import/send) rely
+on getpass, which blocks on a non-TTY. This file therefore only tests argparse
+behavior and paths that do not trigger getpass. Password-related behavior is
+verified in test_wallet.py by calling the functions directly.
 """
 from __future__ import annotations
 
 import pytest
 
-# wafa.py 不是包, 直接作为模块导入
+# wafa.py is not a package, so import it directly as a module
 import importlib.util
 import sys
 from pathlib import Path
@@ -18,7 +20,7 @@ _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
-# 加载 wafa.py 模块
+# Load the wafa.py module
 _spec = importlib.util.spec_from_file_location("wafa_cli", _SCRIPTS / "wafa.py")
 wafa_cli = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(wafa_cli)
@@ -39,16 +41,16 @@ class TestArgparse:
         assert args.label == "foo"
 
     def test_import_no_positional_key(self, capsys):
-        """import 不应接受位置参数私钥(安全加固后的关键行为)"""
+        """import must not accept a positional private key (key security hardening)"""
         with pytest.raises(SystemExit):
             wafa_cli.build_parser().parse_args(["import", "0xdeadbeef"])
 
     def test_import_with_label_only(self):
-        """import 仅接受 --label, 私钥从 stdin 读"""
+        """import only accepts --label; the private key is read from stdin"""
         args = wafa_cli.build_parser().parse_args(["import", "--label", "x"])
         assert args.command == "import"
         assert args.label == "x"
-        # 不应有 private_key 属性
+        # there must be no private_key attribute
         assert not hasattr(args, "private_key")
 
     def test_list_command(self):
@@ -85,8 +87,8 @@ class TestArgparse:
         assert args.limit == 5
 
     def test_all_subcommands_exist(self):
-        """10 个子命令全部可解析"""
-        # 每个命令所需的最小参数
+        """All 10 subcommands parse"""
+        # minimum arguments required by each command
         cmd_args = {
             "init": ["init"],
             "setup": ["setup", "--skip-wallet"],
@@ -106,7 +108,7 @@ class TestArgparse:
 
 class TestDispatch:
     def test_dispatch_table_complete(self):
-        """_DISPATCH 应覆盖全部 10 个命令"""
+        """_DISPATCH must cover all 10 commands"""
         expected = {
             "init", "setup", "create", "import", "list",
             "balance", "send", "policy", "history", "audit",
@@ -116,7 +118,7 @@ class TestDispatch:
 
 class TestInitViaCLI:
     def test_cmd_init_returns_zero(self, tmp_wafa_home):
-        """cmd_init 在已初始化环境再次运行应成功"""
+        """cmd_init should succeed when run again in an initialized environment"""
         import argparse
         args = argparse.Namespace(command="init")
         rc = wafa_cli.cmd_init(args)
@@ -130,7 +132,7 @@ class TestListViaCLI:
         rc = wafa_cli.cmd_list(args)
         assert rc == 0
         out = capsys.readouterr().out
-        assert "无" in out  # 空列表提示
+        assert "none" in out  # empty-list message
 
     def test_cmd_list_with_wallet(self, tmp_wafa_home, capsys):
         import wallet
@@ -140,7 +142,8 @@ class TestListViaCLI:
         rc = wafa_cli.cmd_list(args)
         assert rc == 0
         out = capsys.readouterr().out
-        # 地址大小写不敏感比较(keystore 文件名存小写, Account.address 是 checksum 格式)
+        # Address comparison is case-insensitive (keystore filename is lowercase,
+        # Account.address is checksum-cased)
         assert info.address.lower() in out.lower()
 
 
@@ -151,8 +154,8 @@ class TestPolicyViaCLI:
         rc = wafa_cli.cmd_policy(args)
         assert rc == 0
         out = capsys.readouterr().out
-        # 应展示策略相关字段
-        assert "限额" in out or "速率" in out
+        # policy-related fields should be displayed
+        assert "limit" in out or "rate" in out
 
 
 class TestHistoryViaCLI:
@@ -162,7 +165,7 @@ class TestHistoryViaCLI:
         rc = wafa_cli.cmd_history(args)
         assert rc == 0
         out = capsys.readouterr().out
-        assert "无记录" in out
+        assert "no records" in out
 
     def test_cmd_history_shows_entries(self, tmp_wafa_home, capsys):
         import store
@@ -176,19 +179,22 @@ class TestHistoryViaCLI:
 
 
 # ---------------------------------------------------------------------------
-# setup 安装配置向导(pytest 下 stdin 非 TTY, 走非交互路径)
+# setup wizard (stdin is not a TTY under pytest, so the non-interactive path runs)
 # ---------------------------------------------------------------------------
 
 def _setup_args(**kw):
     import argparse
-    defaults = {"command": "setup", "network": None, "preset": None, "skip_wallet": True}
+    defaults = {
+        "command": "setup", "network": None, "preset": None,
+        "skip_wallet": True, "lang": None,
+    }
     defaults.update(kw)
     return argparse.Namespace(**defaults)
 
 
 class TestSetupWizard:
     def test_noninteractive_with_flags(self, tmp_wafa_home, capsys):
-        """--network + --preset: 写入 default_chain 与策略预设"""
+        """--network + --preset: writes default_chain and the policy preset"""
         import store
         rc = wafa_cli.cmd_setup(_setup_args(network="base-sepolia", preset="conservative"))
         assert rc == 0
@@ -201,18 +207,18 @@ class TestSetupWizard:
         assert "base-sepolia" in out and "conservative" in out
 
     def test_noninteractive_defaults_preserve_existing_policy(self, tmp_wafa_home, capsys):
-        """非交互且未指定 --preset: 已有 policy.yaml 不被覆盖"""
+        """Non-interactive with no --preset: an existing policy.yaml is not overwritten"""
         import store
         marker = "# my-custom-policy\nkill_switch: false\n"
         store.policy_path().write_text(marker, encoding="utf-8")
-        rc = wafa_cli.cmd_setup(_setup_args())  # 无 preset
+        rc = wafa_cli.cmd_setup(_setup_args())  # no preset
         assert rc == 0
         assert "my-custom-policy" in store.policy_path().read_text(encoding="utf-8")
-        # 但 default_chain 仍被设为安全默认(base-sepolia)
+        # but default_chain is still set to the safe default (base-sepolia)
         assert store.load_config()["default_chain"] == "base-sepolia"
 
     def test_noninteractive_explicit_preset_overwrites(self, tmp_wafa_home):
-        """显式 --preset 即明确意图, 覆盖旧策略"""
+        """An explicit --preset expresses clear intent and overwrites the old policy"""
         import store
         store.policy_path().write_text("kill_switch: true\n", encoding="utf-8")
         rc = wafa_cli.cmd_setup(_setup_args(preset="balanced"))
@@ -224,11 +230,11 @@ class TestSetupWizard:
     def test_unknown_network_rejected(self, tmp_wafa_home, capsys):
         rc = wafa_cli.cmd_setup(_setup_args(network="nope-chain"))
         assert rc == 1
-        assert "未知网络" in capsys.readouterr().err
+        assert "unknown network" in capsys.readouterr().err
 
     @pytest.mark.parametrize("preset_name", ["conservative", "balanced", "relaxed"])
     def test_written_preset_rejects_over_limit(self, tmp_wafa_home, preset_name):
-        """向导写入的预设必须被策略引擎真实执行(向导→引擎端到端)"""
+        """Presets written by the wizard must be genuinely enforced by the policy engine (wizard -> engine end to end)"""
         import store
         import policy as policy_mod
         rc = wafa_cli.cmd_setup(_setup_args(network="base", preset=preset_name))
@@ -242,11 +248,11 @@ class TestSetupWizard:
             cap = pol["limits"]["max_per_tx_native"]
             d = policy_mod.check(cap + 1, "0x" + "22" * 20, "test", "native")
             assert not d.allowed
-        else:  # relaxed 无金额限制, 但速率限制仍在
+        else:  # relaxed has no amount limits, but rate limits still apply
             assert "max_tx_per_hour" in pol["rate_limit"]
 
     def test_setup_parser_flags(self):
-        """argparse 层: setup 接受 --network/--preset/--skip-wallet"""
+        """argparse layer: setup accepts --network/--preset/--skip-wallet"""
         args = wafa_cli.build_parser().parse_args(
             ["setup", "--network", "base", "--preset", "balanced", "--skip-wallet"]
         )
@@ -261,7 +267,7 @@ class TestSetupWizard:
 
 
 class TestWizardChoosers:
-    """交互选择器的输入解析(_ask 被 monkeypatch, 不依赖 TTY)"""
+    """Input parsing of the interactive choosers (_ask is monkeypatched, no TTY needed)"""
 
     def test_choose_network_by_number(self, monkeypatch):
         answers = iter(["3"])
@@ -272,7 +278,7 @@ class TestWizardChoosers:
         answers = iter(["bad-input", "polygon", ""])
         monkeypatch.setattr(wafa_cli, "_ask", lambda p: next(answers))
         assert wafa_cli._wizard_choose_network(["base", "polygon"]) == "polygon"
-        # 回车 → 安全默认 base-sepolia(若在列表中)
+        # pressing Enter -> safe default base-sepolia (when it is in the list)
         assert wafa_cli._wizard_choose_network(["base", "base-sepolia"]) == "base-sepolia"
 
     def test_choose_network_cancel_returns_none(self, monkeypatch):
@@ -284,7 +290,7 @@ class TestWizardChoosers:
         monkeypatch.setattr(wafa_cli, "_ask", lambda p: next(answers))
         assert wafa_cli._wizard_choose_preset() == "balanced"
         assert wafa_cli._wizard_choose_preset() == "relaxed"
-        assert wafa_cli._wizard_choose_preset() == "relaxed"  # 跳过 garbage 后接受 3
+        assert wafa_cli._wizard_choose_preset() == "relaxed"  # accepts 3 after skipping garbage
 
     def test_choose_preset_default_is_conservative(self, monkeypatch):
         monkeypatch.setattr(wafa_cli, "_ask", lambda p: "")
@@ -298,7 +304,7 @@ class TestWizardChoosers:
 
 
 # ---------------------------------------------------------------------------
-# audit verify —— 审计哈希链校验的 CLI 暴露
+# audit verify — CLI exposure of the audit hash-chain check
 # ---------------------------------------------------------------------------
 
 class TestAuditVerify:
@@ -307,7 +313,7 @@ class TestAuditVerify:
         args = argparse.Namespace(command="audit", audit_command="verify")
         rc = wafa_cli.cmd_audit(args)
         assert rc == 0
-        assert "完整" in capsys.readouterr().out
+        assert "intact" in capsys.readouterr().out
 
     def test_verify_intact_log_ok(self, tmp_wafa_home, capsys):
         import store
@@ -325,7 +331,7 @@ class TestAuditVerify:
         p = store.audit_path()
         lines = p.read_text(encoding="utf-8").splitlines()
         rec = json.loads(lines[0])
-        rec["amount"] = 999.0  # 事后篡改金额
+        rec["amount"] = 999.0  # tamper with the amount afterwards
         lines[0] = json.dumps(rec, ensure_ascii=False)
         p.write_text("\n".join(lines) + "\n", encoding="utf-8")
         import argparse
@@ -333,11 +339,69 @@ class TestAuditVerify:
         rc = wafa_cli.cmd_audit(args)
         assert rc == 1
         captured = capsys.readouterr()
-        assert "校验失败" in captured.err or "篡改" in captured.err
+        assert "verification failed" in captured.err or "tampered" in captured.err
 
     def test_audit_without_subcommand_usage_error(self, tmp_wafa_home, capsys):
         import argparse
         args = argparse.Namespace(command="audit", audit_command=None)
         rc = wafa_cli.cmd_audit(args)
         assert rc == 2
-        assert "用法" in capsys.readouterr().err
+        assert "usage" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# send_declined audit record — the persisted reason is the language-stable
+# code, never the localized display text
+# ---------------------------------------------------------------------------
+
+class TestSendDeclinedAudit:
+    """A policy rejection is persisted with a language-independent reason code,
+    while the terminal keeps the localized message."""
+
+    def _declined_send(self, monkeypatch, capsys):
+        """Run cmd_send offline against the strict policy; return its audit record."""
+        import argparse
+        import chain
+        import store
+
+        # never dial an RPC: connect() is the first network step
+        monkeypatch.setattr(
+            chain, "connect",
+            lambda chain_name=None: (object(), {"native_symbol": "ETH"}),
+        )
+        args = argparse.Namespace(
+            command="send",
+            address="0x" + "11" * 20,
+            to="0x" + "22" * 20,
+            amount="50",          # strict policy caps native per-tx at 0.05
+            token=None,
+            chain="base",
+            reason="test",
+        )
+        rc = wafa_cli.cmd_send(args)
+        assert rc == 1
+        records = [r for r in store.read_audit(10) if r["action"] == "send_declined"]
+        assert len(records) == 1
+        return records[0], capsys.readouterr()
+
+    def test_declined_audit_uses_stable_code(self, strict_policy, monkeypatch, capsys):
+        record, captured = self._declined_send(monkeypatch, capsys)
+        assert record["reason"] == "per_tx"           # stable code, not "per-transaction..."
+        assert record["limit_type"] == "per_tx"       # machine params merged in
+        assert record["cap"] == 0.05
+        assert record["amount"] == 50.0
+        assert record["kind"] == "native"
+        # the terminal output keeps the localized human text
+        assert "per-transaction limit exceeded" in captured.err
+
+    def test_declined_audit_reason_is_identical_under_zh(self, strict_policy, monkeypatch, capsys):
+        """Under WAFA_LANG=zh the persisted reason is still the English code."""
+        import i18n
+        monkeypatch.setenv("WAFA_LANG", "zh")
+        i18n.reset_cache()
+
+        record, captured = self._declined_send(monkeypatch, capsys)
+        assert record["reason"] == "per_tx"
+        assert record["limit_type"] == "per_tx"
+        # the user-facing message did switch language
+        assert "超过单笔限额" in captured.err

@@ -50,8 +50,10 @@ Checked before every signing. The `policy` module owns both the decision logic
 and the runtime counter state (daily cumulative spend, rate-limit window).
 
 **Decision** — the result of `policy.check()`. A pure value (dataclass): whether
-the transfer is `allowed`, a human-readable `reason`, optional `detail`. Caller
-branches on `decision.allowed`; rejected transfers never unlock the wallet.
+the transfer is `allowed`, a human-readable localized `reason`, optional
+`detail`, and a language-stable `code` (the machine identifier persisted in the
+audit log, e.g. `per_tx`, `kill_switch`, `ok`). Caller branches on
+`decision.allowed`; rejected transfers never unlock the wallet.
 
 **Policy state** — the runtime counters the policy engine owns and persists in
 `state.json` via the store's generic KV:

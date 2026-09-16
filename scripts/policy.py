@@ -1,25 +1,29 @@
 """
-Wafa 策略引擎 —— 在签名前拦截每一笔转账, 并拥有自己的计数状态。
+Wafa policy engine — intercepts every transfer before signing; owns its own
+counting state.
 
-检查项(任一不通过即拒绝, 且不解锁钱包):
-  1. kill_switch: 紧急停止
-  2. 单笔限额    max_per_tx_native / max_per_tx_token
-  3. 日累计限额  daily_limit_native / daily_limit_token
-  4. 速率限制    max_tx_per_minute / max_tx_per_hour
-  5. 收款白名单  whitelist
-  6. 用途/理由   require_reason / allowed_purposes
+Checks (any one failing rejects the transfer, and the wallet is never unlocked):
+  1. kill_switch: emergency stop
+  2. per-tx limit      max_per_tx_native / max_per_tx_token
+  3. daily cumulative  daily_limit_native / daily_limit_token
+  4. rate limits       max_tx_per_minute / max_tx_per_hour
+  5. recipient whitelist  whitelist
+  6. purpose/reason    require_reason / allowed_purposes
 
-状态归属:
-  本模块拥有"日累计"与"速率窗口"两种运行时计数状态, 通过 store 的
-  通用 KV(load_state / save_state) 持久化到 state.json。
-  store 只负责文件 I/O, 不感知计数的语义与结构。
+State ownership:
+  This module owns the two runtime counters ("daily cumulative" and "rate
+  window") and persists them to state.json through store's generic KV
+  (load_state / save_state). store only handles file I/O and is unaware of the
+  counters' semantics or structure.
 
-  - check()          读状态 + 读策略, 返回 Decision(纯读)
-  - record_outcome() 写状态(仅成功发送后调用), 一次更新日累计 + 速率时间戳
-  - get_daily_spent / count_tx_in_window  只读查询, 供 CLI 展示
+  - check()           reads state + policy, returns a Decision (read-only)
+  - record_outcome()  writes state (called only after a successful send);
+                      updates the daily cumulative and rate timestamp at once
+  - get_daily_spent / count_tx_in_window  read-only queries for CLI display
 
-这是 agent 自主支付的"软"护栏: 应用层拒绝。
-链上硬约束(如 ERC-4337 会话密钥)不在本期范围, 见 references/security.md。
+These are the "soft" guardrails for agent-initiated payments: application-level
+rejection. On-chain hard constraints (e.g. ERC-4337 session keys) are out of
+scope for now; see references/security.md.
 """
 
 from __future__ import annotations
@@ -30,15 +34,63 @@ from datetime import date
 
 import yaml
 
+import i18n
 from store import load_state, policy_path, save_state
+
+i18n.register("policy", {
+    "ok": {
+        "en": "approved",
+        "zh": "通过",
+    },
+    "kill_switch": {
+        "en": "kill switch is enabled: all transfers are rejected",
+        "zh": "kill_switch 已开启: 所有转账被拒绝",
+    },
+    "per_tx": {
+        "en": "per-transaction limit exceeded: {amount} > {cap} ({kind})",
+        "zh": "超过单笔限额: {amount} > {cap} ({kind})",
+    },
+    "daily": {
+        "en": (
+            "daily cumulative limit exceeded: spent {spent} today, this transfer "
+            "{amount}, total {total} > cap {cap} ({kind})"
+        ),
+        "zh": "超过日累计限额: 今日已花费 {spent}, 本次 {amount}, 合计 {total} > 上限 {cap} ({kind})",
+    },
+    "rate_minute": {
+        "en": "rate limit triggered: {n} transfers in the last 60 seconds (cap {cap})",
+        "zh": "触发速率限制: 最近 60 秒内已有 {n} 笔(上限 {cap})",
+    },
+    "rate_hour": {
+        "en": "rate limit triggered: {n} transfers in the last hour (cap {cap})",
+        "zh": "触发速率限制: 最近 1 小时内已有 {n} 笔(上限 {cap})",
+    },
+    "whitelist": {
+        "en": "recipient not in whitelist: {to}",
+        "zh": "收款方不在白名单: {to}",
+    },
+    "reason_missing": {
+        "en": (
+            "missing transfer reason: policy requires --reason; please provide "
+            "the purpose of this transfer"
+        ),
+        "zh": "缺少转账理由: 策略要求 --reason, 请附上转账用途",
+    },
+    "purpose": {
+        "en": "purpose not in allowlist: '{reason}'; allowed: {allowed_list}",
+        "zh": "用途不在允许列表: '{reason}'. 允许: {allowed_list}",
+    },
+})
+
+t = i18n.t
 
 
 # ---------------------------------------------------------------------------
-# 策略配置读取
+# Policy config loading
 # ---------------------------------------------------------------------------
 
 def load_policy() -> dict:
-    """加载 policy.yaml; 若不存在返回宽松默认(不阻断基本使用)。"""
+    """Load policy.yaml; if absent, return a relaxed default (does not block basic use)."""
     p = policy_path()
     if not p.exists():
         return _relaxed_policy()
@@ -48,7 +100,7 @@ def load_policy() -> dict:
 
 
 def _relaxed_policy() -> dict:
-    """无策略文件时的宽松兜底: 仅保留 require_reason, 其余不限制。"""
+    """Fallback used when no policy file exists: keep only require_reason, no other limits."""
     return {
         "limits": {},
         "rate_limit": {},
@@ -59,16 +111,23 @@ def _relaxed_policy() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 决策结果
+# Decision result
 # ---------------------------------------------------------------------------
 
 @dataclass
 class Decision:
-    """策略检查结果。"""
+    """Result of a policy check.
+
+    reason: localized, human-readable text (follows the current UI language);
+            meant for terminal display only.
+    code:   language-stable machine identifier, safe to persist (the audit log
+            records this, so the trail stays comparable across languages).
+    """
 
     allowed: bool
     reason: str = ""
     detail: dict | None = None
+    code: str = ""
 
     def __bool__(self) -> bool:
         return self.allowed
@@ -81,37 +140,39 @@ def check(
     kind: str = "native",
 ) -> Decision:
     """
-    执行全部策略检查(纯读, 不改状态)。
+    Run every policy check (read-only, does not mutate state).
 
-    amount:     人类可读金额(ETH 或 USDC)
-    to_address: 收款地址
-    reason:     转账理由(来自 --reason)
-    kind:       'native' 或 'token', 决定查哪一组限额
-    返回 Decision; allowed=False 时 reason 给出拒绝原因。
+    amount:     human-readable amount (ETH or USDC)
+    to_address: recipient address
+    reason:     transfer reason (from --reason)
+    kind:       'native' or 'token'; selects which set of limits to consult
+    Returns a Decision; when allowed=False the reason gives the rejection cause
+    (localized) and code the stable machine identifier of that cause.
     """
     policy = load_policy()
 
-    # 0. 紧急停止
+    # 0. Emergency stop
     if policy.get("kill_switch", False):
-        return Decision(False, "kill_switch 已开启: 所有转账被拒绝")
+        return Decision(False, t("policy.kill_switch"), code="kill_switch")
 
     limits = policy.get("limits", {})
     rate = policy.get("rate_limit", {})
     whitelist = policy.get("whitelist", {})
     safety = policy.get("safety", {})
 
-    # 1. 单笔限额
+    # 1. Per-transaction limit
     max_per_tx_key = f"max_per_tx_{kind}"
     if max_per_tx_key in limits:
         cap = float(limits[max_per_tx_key])
         if amount > cap:
             return Decision(
                 False,
-                f"超过单笔限额: {amount} > {cap} ({kind})",
+                t("policy.per_tx", amount=amount, cap=cap, kind=kind),
                 {"limit_type": "per_tx", "cap": cap, "amount": amount},
+                code="per_tx",
             )
 
-    # 2. 日累计限额
+    # 2. Daily cumulative limit
     daily_key = f"daily_limit_{kind}"
     if daily_key in limits:
         cap = float(limits[daily_key])
@@ -119,19 +180,28 @@ def check(
         if spent + amount > cap:
             return Decision(
                 False,
-                f"超过日累计限额: 今日已花费 {spent}, 本次 {amount}, 合计 {spent + amount} > 上限 {cap} ({kind})",
+                t(
+                    "policy.daily",
+                    spent=spent,
+                    amount=amount,
+                    total=spent + amount,
+                    cap=cap,
+                    kind=kind,
+                ),
                 {"limit_type": "daily", "cap": cap, "spent": spent, "amount": amount},
+                code="daily",
             )
 
-    # 3. 速率限制
+    # 3. Rate limits
     per_minute = rate.get("max_tx_per_minute")
     if per_minute is not None:
         n = count_tx_in_window(60)
         if n >= int(per_minute):
             return Decision(
                 False,
-                f"触发速率限制: 最近 60 秒内已有 {n} 笔(上限 {per_minute})",
+                t("policy.rate_minute", n=n, cap=per_minute),
                 {"limit_type": "rate_minute", "count": n, "cap": per_minute},
+                code="rate_minute",
             )
     per_hour = rate.get("max_tx_per_hour")
     if per_hour is not None:
@@ -139,11 +209,12 @@ def check(
         if n >= int(per_hour):
             return Decision(
                 False,
-                f"触发速率限制: 最近 1 小时内已有 {n} 笔(上限 {per_hour})",
+                t("policy.rate_hour", n=n, cap=per_hour),
                 {"limit_type": "rate_hour", "count": n, "cap": per_hour},
+                code="rate_hour",
             )
 
-    # 4. 收款白名单
+    # 4. Recipient whitelist
     if whitelist.get("enabled", False):
         allowed_addrs = {
             a.lower().strip() for a in whitelist.get("addresses", []) if a
@@ -151,58 +222,63 @@ def check(
         if to_address.lower().strip() not in allowed_addrs:
             return Decision(
                 False,
-                f"收款方不在白名单: {to_address}",
+                t("policy.whitelist", to=to_address),
                 {"limit_type": "whitelist", "to": to_address},
+                code="whitelist",
             )
 
-    # 5. 用途/理由
+    # 5. Purpose/reason
     if safety.get("require_reason", False):
         if not reason or not reason.strip():
             return Decision(
                 False,
-                "缺少转账理由: 策略要求 --reason, 请附上转账用途",
+                t("policy.reason_missing"),
                 {"limit_type": "reason_required"},
+                code="reason_required",
             )
     allowed_purposes = safety.get("allowed_purposes") or []
     if allowed_purposes and reason:
         if reason.strip() not in allowed_purposes:
             return Decision(
                 False,
-                f"用途不在允许列表: '{reason}'. 允许: {allowed_purposes}",
+                t("policy.purpose", reason=reason, allowed_list=allowed_purposes),
                 {"limit_type": "purpose", "reason": reason, "allowed": allowed_purposes},
+                code="purpose",
             )
 
-    return Decision(True, "通过")
+    return Decision(True, t("policy.ok"), code="ok")
 
 
 # ---------------------------------------------------------------------------
-# 状态写入 —— 仅成功发送后调用
+# State writes — called only after a successful send
 # ---------------------------------------------------------------------------
 
 def record_outcome(amount: float, kind: str = "native") -> None:
-    """记录一次成功发送: 同时更新日累计与速率时间戳。
+    """Record one successful send: updates the daily cumulative and the rate timestamp.
 
-    这是策略状态的唯一公开写入口。调用方仅在发送成功后调用一次;
-    policy 内部保证日累计与速率窗口一起更新, 避免调用方漏写其一。
-    失败/被拒绝的发送不应调用本方法(速率窗口只数成功发送)。
+    This is the only public write entry point for policy state. Callers invoke it
+    exactly once after a successful send; policy guarantees the daily cumulative
+    and the rate window are updated together, so callers cannot miss one of them.
+    Failed/rejected sends must not call this (the rate window only counts
+    successful sends).
     """
     _record_spend(amount, kind=kind)
     _record_tx_timestamp()
 
 
 # ---------------------------------------------------------------------------
-# 只读查询 —— 供 CLI 展示
+# Read-only queries — for CLI display
 # ---------------------------------------------------------------------------
 
 def get_daily_spent(kind: str = "native") -> float:
-    """读取当日累计花费。kind: 'native' | 'token'。"""
+    """Read today's cumulative spend. kind: 'native' | 'token'."""
     state = load_state()
     today = _today_key()
     return state.get("daily", {}).get(today, {}).get(kind, 0.0)
 
 
 def count_tx_in_window(seconds: int) -> int:
-    """统计最近 N 秒内的转账次数。"""
+    """Count transfers within the last N seconds."""
     state = load_state()
     txs = state.get("tx_timestamps", [])
     cutoff = time.time() - seconds
@@ -210,16 +286,16 @@ def count_tx_in_window(seconds: int) -> int:
 
 
 # ---------------------------------------------------------------------------
-# 内部: 计数状态读写
+# Internal: counter state read/write
 # ---------------------------------------------------------------------------
 
 def _today_key() -> str:
-    """当日日期键, 用于日累计滚动重置。"""
+    """Today's date key, used for the rolling daily-cumulative reset."""
     return date.today().isoformat()
 
 
 def _record_spend(amount: float, kind: str = "native") -> None:
-    """累加当日花费并落盘。"""
+    """Add to today's spend and persist it."""
     state = load_state()
     today = _today_key()
     daily = state.setdefault("daily", {})
@@ -229,11 +305,11 @@ def _record_spend(amount: float, kind: str = "native") -> None:
 
 
 def _record_tx_timestamp() -> None:
-    """记录一次转账的时间戳(用于速率限制)并落盘。"""
+    """Record one transfer timestamp (for rate limiting) and persist it."""
     state = load_state()
     txs = state.setdefault("tx_timestamps", [])
     txs.append(time.time())
-    # 只保留最近 1 小时(足够覆盖分钟/小时窗口)
+    # Keep only the last hour (enough to cover both the minute and hour windows)
     cutoff = time.time() - 3600
     state["tx_timestamps"] = [t for t in txs if t >= cutoff]
     save_state(state)

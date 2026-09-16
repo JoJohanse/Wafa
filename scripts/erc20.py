@@ -1,16 +1,17 @@
 """
-Wafa ERC-20 模块 —— 代币标识、ABI、引用解析。
+Wafa ERC-20 module — token identification, ABI, reference resolution.
 
-将 --token 参数(别名或合约地址)解析为 Token 值对象, 供 chain.send() 和
-余额查询使用。消灭 store.resolve_token 对陌生地址硬编码 decimals:6 的脚枪:
-陌生地址现在查链上 decimals(), 查不到则抛异常。
+Resolves the --token argument (alias or contract address) into a Token value
+object for chain.send() and balance queries. It eliminates the footgun in
+store.resolve_token that hardcoded decimals:6 for unknown addresses: an
+unknown address now queries decimals() on chain, and raises if that fails.
 
-解析优先级:
-  1. config 别名命中(usdc)     → Token(address, decimals) 从 config 读, 不查链
-  2. config 地址命中(0x...)    → 同上
-  3. 陌生 0x... 地址            → 查链上 decimals() → Token(address, decimals)
-                                 查链失败 → ValueError("不是有效的 ERC-20 合约")
-  4. 不像地址                   → None
+Resolution priority:
+  1. config alias match (usdc)      → Token(address, decimals) read from config, no chain query
+  2. config address match (0x...)   → same as above
+  3. unknown 0x... address          → query on-chain decimals() → Token(address, decimals)
+                                      chain query fails → ValueError("not a valid ERC-20 contract")
+  4. does not look like an address  → None
 """
 
 from __future__ import annotations
@@ -20,7 +21,22 @@ from dataclasses import dataclass
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
-# ERC-20 最小 ABI: balanceOf / decimals / symbol / transfer
+import i18n
+
+# ---------------------------------------------------------------------------
+# Bilingual message catalog (English default, Chinese secondary)
+# ---------------------------------------------------------------------------
+
+i18n.register("erc20", {
+    "not_erc20": {
+        "en": "address is not a valid ERC-20 contract (cannot read decimals): {address} — {e}",
+        "zh": "地址不是有效的 ERC-20 合约(无法读取 decimals): {address} — {e}",
+    },
+})
+
+t = i18n.t
+
+# Minimal ERC-20 ABI: balanceOf / decimals / symbol / transfer
 ERC20_ABI = [
     {
         "constant": True,
@@ -62,48 +78,50 @@ ERC20_ABI = [
 
 @dataclass
 class Token:
-    """ERC-20 代币的链上标识, 供 chain.send() 使用。
+    """On-chain identity of an ERC-20 token, used by chain.send().
 
-    address:  合约地址(checksum 或小写均可, send 内部转换)
-    decimals: 精度(用于 human amount → 最小单位换算)
+    address:  contract address (checksum or lowercase; send converts it)
+    decimals: precision (for human amount → smallest unit conversion)
     """
     address: str
     decimals: int
 
 
 def resolve(w3: Web3, config: dict, chain: str, token_ref: str) -> Token | None:
-    """将 --token 参数解析为 Token 值对象。
+    """Resolve the --token argument into a Token value object.
 
-    token_ref 可以是别名(如 'usdc')或合约地址(0x...)。
-    返回 None 表示 config 查不到且不像地址; 陌生地址查链失败抛 ValueError。
+    token_ref may be an alias (e.g. 'usdc') or a contract address (0x...).
+    None means it is neither in config nor address-shaped; a failed chain query
+    for an unknown address raises ValueError.
     """
     if not token_ref:
         return None
     token_ref = token_ref.lower()
     tokens = config.get("tokens", {}).get(chain, {})
 
-    # 1. 按别名命中
+    # 1. alias match
     if token_ref in tokens:
         info = tokens[token_ref]
         return Token(address=info["address"], decimals=info.get("decimals", 6))
 
-    # 2. 按地址命中(大小写不敏感)
+    # 2. address match (case-insensitive)
     for info in tokens.values():
         if isinstance(info, dict) and info.get("address", "").lower() == token_ref:
             return Token(address=info["address"], decimals=info.get("decimals", 6))
 
-    # 3. 陌生地址 —— 查链上 decimals(), 不再硬编码 6
+    # 3. unknown address — query on-chain decimals(), no more hardcoded 6
     if token_ref.startswith("0x") and len(token_ref) == 42:
         return _resolve_from_chain(w3, token_ref)
 
-    # 4. 不像地址
+    # 4. not address-shaped
     return None
 
 
 def _resolve_from_chain(w3: Web3, token_address: str) -> Token:
-    """对陌生合约地址查链上 decimals(), 构造 Token。
+    """Query on-chain decimals() for an unknown contract address and build a Token.
 
-    如果地址不是有效的 ERC-20 合约(无 decimals 函数), 抛 ValueError。
+    Raises ValueError if the address is not a valid ERC-20 contract (no
+    decimals function).
     """
     checksum = Web3.to_checksum_address(token_address)
     contract = w3.eth.contract(address=checksum, abi=ERC20_ABI)
@@ -111,6 +129,6 @@ def _resolve_from_chain(w3: Web3, token_address: str) -> Token:
         decimals = contract.functions.decimals().call()
     except (ContractLogicError, Exception) as e:
         raise ValueError(
-            f"地址不是有效的 ERC-20 合约(无法读取 decimals): {token_address} — {e}"
+            t("erc20.not_erc20", address=token_address, e=e)
         )
     return Token(address=token_address, decimals=decimals)

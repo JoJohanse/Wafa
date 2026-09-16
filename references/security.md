@@ -1,102 +1,104 @@
-# Wafa 安全注意事项
+# Wafa Security Notes
 
-本文件讨论进阶安全话题。SKILL.md 已覆盖日常使用必须遵守的红线,这里补充原理与扩展方向。
-按需阅读,不必每次执行命令都加载。
+> 🌐 Language / 语言: **English** (this file) · [中文](security_zh.md)
 
-## 1. 威胁模型与当前防护
+This document covers advanced security topics. SKILL.md already covers the red lines that must be observed in day-to-day use; this file fills in the underlying rationale and directions for extension.
+Read it on demand — you do not need to load it before every command.
 
-### 1.1 私钥泄露
+## 1. Threat Model and Current Defenses
 
-**威胁**: 私钥一旦泄露,资产立即被盗,且不可逆。
+### 1.1 Private Key Leakage
 
-**当前防护**:
-- 私钥用 V3 keystore 标准加密(scrypt KDF + AES-128-CTR + MAC),密码由用户掌握。
-- **keystore 加密参数加固**: scrypt N=2^18(262144),r=8,p=1,远超 eth-account 默认,显著增加离线暴力破解成本。
-- **密码强度强制**: 创建/导入时校验密码(≥10 位、≥3 类字符、常见弱密码黑名单),弱密码直接拒绝。
-- **密钥材料内存清零**: 私钥一律以 `bytearray` 持有,使用后通过 `secure_zero()` 原地覆写(`bytes` 不可变,无法清零,故全程避免)。`unlock()` 与 `import_wallet()` 均在 `finally` 中清零临时材料。
-- **私钥永不作为命令行参数**: `import` 子命令从 stdin(getpass)读取私钥,不暴露在 shell 历史/进程列表/系统日志。
-- **地址格式校验先于文件访问**: `unlock()` 在用地址拼接 keystore 文件路径之前校验其必须是 `0x` + 40 位十六进制 —— 阻断形如 `--address ../../etc/x` 的路径穿越读取任意 JSON 文件。
-- keystore 文件权限设为 600(仅所有者可读写);`~/.wafa/` 与 `keystores/` 目录权限 700;**`config.yaml`、`policy.yaml`、`state.json`、`audit.log` 同样收紧为 600**(配置含 RPC 密钥线索,状态含财务行为数据)。
-- 私钥仅在 `unlock()` 后短暂存在于内存,用完即弃,不落盘、不打印、不进日志。
-- 密码通过 `getpass`(交互式 stdin)输入,不进命令行参数。
+**Threat**: once a private key leaks, the assets are stolen immediately and irreversibly.
 
-**局限**: Python 的 GC 不保证立即回收被解除引用的对象,`secure_zero` 只能清零我们显式持有的 `bytearray`,无法清除解释器内部副本(如 `Account.from_key` 内部短暂的拷贝)。这是本地托管钱包的固有取舍;对更高安全要求,见第 3 节的托管签名器方案(私钥永不进入 agent 进程)。
+**Current defenses**:
+- Private keys are encrypted with the V3 keystore standard (scrypt KDF + AES-128-CTR + MAC); the password is held by the user.
+- **Hardened keystore KDF parameters**: scrypt N=2^18 (262144), r=8, p=1 — far above the eth-account defaults, substantially raising the cost of an offline brute-force attack.
+- **Enforced password strength**: passwords are validated on create/import (≥10 characters, ≥3 character classes, blocklist of common weak passwords); weak passwords are rejected outright.
+- **In-memory zeroing of key material**: private keys are always held in a `bytearray` and overwritten in place via `secure_zero()` after use (`bytes` is immutable and cannot be zeroed, so it is avoided throughout). Both `unlock()` and `import_wallet()` zero their temporary material in a `finally` block.
+- **Private keys are never command-line arguments**: the `import` subcommand reads the private key from stdin (getpass), so it is not exposed in shell history, the process list, or system logs.
+- **Address format validation before file access**: before using an address to build a keystore file path, `unlock()` validates that it must be `0x` + 40 hex digits — blocking path traversal such as `--address ../../etc/x` from reading arbitrary JSON files.
+- Keystore file permissions are set to 600 (owner read/write only); the `~/.wafa/` and `keystores/` directories are 700; **`config.yaml`, `policy.yaml`, `state.json`, and `audit.log` are likewise tightened to 600** (the config hints at RPC keys, and the state holds financial-activity data).
+- A private key exists in memory only briefly after `unlock()`, is discarded immediately after use, and is never written to disk, printed, or logged.
+- The password is entered via `getpass` (interactive stdin), never as a command-line argument.
 
-### 1.2 误操作/失控 Agent
+**Limitation**: Python's GC does not guarantee immediate collection of dereferenced objects; `secure_zero` can only zero the `bytearray` we explicitly hold, and it cannot wipe copies made inside the interpreter (such as the short-lived copy inside `Account.from_key`). This is an inherent tradeoff of a locally custodied wallet; for higher security requirements, see the custodial signer options in Section 3 (where the private key never enters the agent process).
 
-**威胁**: AI agent 误解意图或被注入恶意指令,发起非授权大额转账;或被诱导循环调用 `send` 反复试探 keystore 密码(本地在线暴力破解)。
+### 1.2 Mistakes / a Runaway Agent
 
-**当前防护(策略引擎 + 解锁节流)**:
-- 单笔限额、日累计限额: 即使 agent 失控,损失有上限。
-- 速率限制: 防止高频狂转账。
-- 收款白名单(可选): 限制资金流向。
-- 用途理由要求: 强制留痕。
-- kill_switch: 紧急停止开关。
-- **解锁失败节流**: 连续错误密码达到阈值(默认 5 次,可经 `policy.yaml` 的 `unlock_throttle` 调整)后锁定钱包若干秒(默认 300 秒)。锁定期内拒绝解锁且**不跑 scrypt**,既不给试密机会也不消耗 CPU。成功解锁清零计数。状态持久化在 `state.json`,重启不丢失。
-- 审计日志: 每笔操作(含被拒绝的、解锁失败/锁定)都留痕,便于事后追查。
-- **审计哈希链**: 每条审计记录含 `prev_hash`(链向前一条)与 `hash`(本条内容 SHA-256),形成链式结构。`wafa audit verify`(即 `store.verify_audit_chain()`)可检测任何就地篡改/删除/插入——任一改动都会让断链处或内容-hash 不符处报错。
-  - **局限**: 链头(首条)没有可信锚点,理论上攻击者可整体替换整条链(需同时重算所有 hash)。这是**防御纵深**(让单点篡改变得可检测、抬高成本),不是密码学防伪。真正锚点需把链头 hash 定期写到独立可信位置(如另一个服务、纸质记录)。
+**Threat**: an AI agent misinterprets intent or is injected with malicious instructions and initiates an unauthorized large transfer; or it is induced to call `send` in a loop to repeatedly probe the keystore password (a local online brute-force attack).
 
-**这是"应用层软护栏"**: 在签名前拒绝。更强的"链上硬约束"见第 3 节。
+**Current defenses (policy engine + unlock throttling)**:
+- Per-transaction limit and daily-cumulative limit: even if the agent runs amok, the loss is bounded.
+- Rate limiting: prevents high-frequency transfer spam.
+- Recipient whitelist (optional): constrains where funds can flow.
+- Purpose/reason requirement: forces a paper trail.
+- kill_switch: an emergency stop switch.
+- **Unlock-failure throttling**: after consecutive wrong passwords reach a threshold (default 5 attempts, adjustable via `unlock_throttle` in `policy.yaml`), the wallet is locked for some seconds (default 300 s). During the lockout, unlocks are refused and **scrypt is not run**, so there is neither a chance to guess the password nor CPU spent. A successful unlock resets the counter. The state is persisted in `state.json` and survives restarts.
+- Audit log: every action (including rejected ones and unlock failures/lockouts) is recorded for after-the-fact investigation.
+- **Audit hash chain**: each audit record contains `prev_hash` (pointing to the previous entry in the chain) and `hash` (SHA-256 of this entry's content), forming a chained structure. `wafa audit verify` (i.e. `store.verify_audit_chain()`) detects any in-place tampering, deletion, or insertion — any change will raise an error at the broken link or at the content-hash mismatch.
+  - **Limitation**: the chain head (first entry) has no trusted anchor, so in theory an attacker could replace the entire chain wholesale (which requires recomputing all hashes at the same time). This is **defense in depth** (making single-point tampering detectable and raising its cost), not cryptographic anti-forgery. A real anchor would require periodically writing the chain-head hash to an independent trusted location (e.g. another service, or a paper record).
 
-另有两道转账前的输入防线(在 `chain.send()` 的 seam 上,任何调用方都受保护):
+**These are "application-layer soft guardrails"**: they reject before signing. Stronger "on-chain hard constraints" are covered in Section 3.
 
-- **EIP-55 校验和强制**(与 Foundry cast 等工具一致的实践): 收款地址若为混合大小写,校验和必须严格匹配,否则拒绝 —— 混合大小写且校验和不符是"抄错一位地址"的典型形态,而地址抄错 = 资金永久丢失。全小写/全大写(未携带校验信息)的地址被接受并归一化。
-- **金额精确换算**: 人类金额 → 最小单位用 `Decimal(str(x))` 而非 float 直乘。float 的 `1.1 * 10^18` 会偏差 +128 wei;对真钱的计算不该有一个最小单位的偏差。
-- **pending 池 nonce**: 交易 nonce 取自 pending 池而非 latest,agent 连发多笔时不会撞车重用 nonce。
+There are also two input defenses before a transfer (at the `chain.send()` seam, so every caller is protected):
 
-### 1.3 RPC 信任
+- **Enforced EIP-55 checksums** (a practice consistent with tools like Foundry cast): if a recipient address is mixed-case, its checksum must match strictly, otherwise it is rejected — a mixed-case address with a bad checksum is the typical shape of a "mis-copied address", and a mis-copied address = permanently lost funds. All-lowercase or all-uppercase addresses (which carry no checksum information) are accepted and normalized.
+- **Exact amount conversion**: converting a human amount to the smallest unit uses `Decimal(str(x))` rather than direct float multiplication. The float expression `1.1 * 10^18` is off by +128 wei; calculations on real money should not be off by a single smallest unit.
+- **Pending-pool nonce**: transaction nonces are taken from the pending pool rather than latest, so an agent firing several transactions in a row will not collide and reuse a nonce.
 
-**威胁**: 恶意或被入侵的 RPC 节点可伪造余额、欺骗交易状态;写入配置文件的 API key 随备份/同步泄露。
+### 1.3 RPC Trust
 
-**当前防护**:
-- 本地签名后广播原始交易(`send_raw_transaction`),私钥不上 RPC。
-- 转账连接时校验 chainId 匹配配置,防配错。
-- **`rpc_url` 支持环境变量展开**: 配置里写 `https://base-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}`,密钥经环境变量注入,不落 `config.yaml` 明文(引用了未设置的变量会在连接前明确报错)。
+**Threat**: a malicious or compromised RPC node can forge balances and misreport transaction status; API keys written into the config file leak along with backups/sync.
 
-**建议**: 生产环境用可信私有 RPC(Alchemy/Infura/QuickNode),不用公共端点处理大额。
+**Current defenses**:
+- Transactions are signed locally and then broadcast as raw transactions (`send_raw_transaction`); the private key never goes to the RPC.
+- On connecting to transfer, the chainId is verified to match the config, preventing misconfiguration.
+- **`rpc_url` supports environment-variable expansion**: write `https://base-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}` in the config so the key is injected via an environment variable and is not stored in cleartext in `config.yaml` (referencing an unset variable raises a clear error before connecting).
 
-## 2. 密码与备份
+**Recommendation**: in production, use a trusted private RPC (Alchemy/Infura/QuickNode); do not handle large amounts over public endpoints.
 
-- **keystore 密码 = 资金的钥匙之一**。密码丢失且无私钥备份 = 资金永久丢失。
-- **离线备份 keystore 文件**: 把 `~/.wafa/keystores/*.json` 安全备份(加密 U 盘、密码管理器附件等)。
-- **密码强度**: 至少 16 位,含大小写+数字+符号。用密码管理器生成与存储。
-- **不要把 keystore 与密码放在同一位置**。
+## 2. Passwords and Backups
 
-## 3. 进阶安全方向(后续扩展)
+- **The keystore password is one of the keys to your funds.** Losing the password with no private-key backup = permanently lost funds.
+- **Back up the keystore file offline**: keep a safe backup of `~/.wafa/keystores/*.json` (encrypted USB drive, password-manager attachment, etc.).
+- **Password strength**: at least 16 characters, including upper and lower case + digits + symbols. Use a password manager to generate and store it.
+- **Do not keep the keystore and the password in the same place.**
 
-当资金规模增长或部署到云端生产 agent 时,本地 keystore 不再足够。可选升级路径:
+## 3. Advanced Security Directions (Future Extensions)
 
-### 3.1 托管签名器(MPC / TEE)
+When the amount of funds grows or you deploy to a cloud production agent, a local keystore is no longer sufficient. Optional upgrade paths:
 
-让私钥永不进入 agent 进程,改为向签名服务发请求:
+### 3.1 Custodial Signers (MPC / TEE)
 
-- **Turnkey**: 私钥在 [AWS Nitro Enclaves (TEE)](https://aws.amazon.com/blogs/web3/building-secure-verifiable-blockchain-key-management-on-aws-nitro-enclaves-at-turnkey/) 内生成与签名,提供策略门控 API。
-- **Privy Agentic Wallets**: 面向 agent 的嵌入式钱包,内置策略控制。
-- **Coinbase AgentKit**: MPC 安全钱包 + 可编程会话上限。
+Keep the private key out of the agent process entirely and instead send requests to a signing service:
 
-agent 持有 `wallet_address + api_key + permissions`,而非私钥本身。
+- **Turnkey**: keys are generated and used for signing inside [AWS Nitro Enclaves (TEE)](https://aws.amazon.com/blogs/web3/building-secure-verifiable-blockchain-key-management-on-aws-nitro-enclaves-at-turnkey/), with a policy-gated API.
+- **Privy Agentic Wallets**: embedded wallets designed for agents, with built-in policy controls.
+- **Coinbase AgentKit**: MPC-secured wallets + programmable session caps.
 
-### 3.2 账户抽象(ERC-4337)
+The agent holds a `wallet_address + api_key + permissions` instead of the private key itself.
 
-把"策略"从应用层下沉到合约层,即使配置被篡改也无法绕过:
+### 3.2 Account Abstraction (ERC-4337)
 
-- 链上单笔/日累计限额(合约强制)。
-- 方法白名单(只允许特定合约的特定函数)。
-- 时间锁(留出干预窗口)。
-- Gas 赞助(Paymaster,让 agent 用 USDC 付 Gas)。
-- 会话密钥(临时授权,可吊销)。
+Push "policy" down from the application layer to the contract layer, so that even a tampered config cannot bypass it:
 
-### 3.3 多签(Multi-sig)
+- On-chain per-transaction/daily-cumulative limits (enforced by the contract).
+- Method whitelisting (only specific functions of specific contracts are allowed).
+- Time locks (leaving a window for intervention).
+- Gas sponsorship (a Paymaster, letting the agent pay Gas in USDC).
+- Session keys (temporary authorization that can be revoked).
 
-大额资金用 Gnosis Safe 等多签钱包,Wafa 仅作为签名者之一,需额外确认方才生效。
+### 3.3 Multi-sig
 
-## 4. 紧急响应
+Use a multisig wallet such as Gnosis Safe for large amounts; Wafa acts as only one of the signers, and transactions take effect only with additional confirmation.
 
-- **怀疑泄露**: 立即 `policy.yaml` 设 `kill_switch: true`,然后把资金转到新钱包。
-- **发现异常转账**: 查 `~/.wafa/audit.log`,定位 tx hash,在浏览器核实。
-- **agent 行为异常**: 优先 kill_switch,再排查策略配置与日志。
+## 4. Incident Response
 
-## 5. 合规提示
+- **Suspected compromise**: immediately set `kill_switch: true` in `policy.yaml`, then move the funds to a new wallet.
+- **Unusual transfer detected**: check `~/.wafa/audit.log`, locate the tx hash, and verify it in a block explorer.
+- **Abnormal agent behavior**: hit kill_switch first, then investigate the policy config and the logs.
 
-加密货币转账在不同司法辖区有 KYC/AML/税务申报要求。AI agent 自主支付的合规边界尚在演进。生产部署前咨询法律顾问,尤其涉及稳定币与法币兑换。
+## 5. Compliance Notes
+
+Crypto transfers carry KYC/AML and tax-reporting requirements that vary by jurisdiction. The compliance boundaries of autonomous AI-agent payments are still evolving. Consult legal counsel before a production deployment, especially where stablecoins and fiat on/off-ramps are involved.

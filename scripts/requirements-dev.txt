@@ -1,10 +1,10 @@
-# Wafa 开发/测试依赖
-# 安装: pip install -r scripts/requirements-dev.txt
-# (会自动安装 requirements.txt 中的运行时依赖)
+# Wafa dev/test dependencies
+# Install: pip install -r scripts/requirements-dev.txt
+# (also installs the runtime dependencies from requirements.txt)
 
 -r requirements.txt
 
-pytest>=7.0             # 测试框架
-eth-tester>=0.9.0       # 内存 EVM, 用于 send() 接口测试(无需外部 RPC)
-py-evm>=0.7.0           # eth-tester 的 EVM 后端
-py-solc-x>=2.0.0        # 测试中编译 MockERC20 合约
+pytest>=7.0             # test framework
+eth-tester>=0.9.0       # in-memory EVM for send() interface tests (no external RPC)
+py-evm>=0.7.0           # EVM backend for eth-tester
+py-solc-x>=2.0.0        # compiles the MockERC20 contract in tests

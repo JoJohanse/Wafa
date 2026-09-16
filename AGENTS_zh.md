@@ -23,10 +23,11 @@ wafa/
 │   ├── chain.py       # 链交互: 连接、余额、EIP-1559 签名广播(本地签名, EIP-55 校验, Decimal 金额)
 │   ├── erc20.py       # ERC-20 解析: alias/address → Token(address, decimals), 陌生地址查链上 decimals()
 │   ├── policy.py      # 策略引擎: 签名前拦截(限额/速率/白名单/用途/kill_switch)
-│   └── store.py       # 存储层: 路径、配置(rpc_url ${ENV} 展开)、状态、审计日志(无密钥材料)
+│   ├── store.py       # 存储层: 路径、配置(rpc_url ${ENV} 展开)、状态、审计日志(无密钥材料)
+│   └── i18n.py        # 双语消息目录(en 默认 / zh); 全项目最低层, 不 import 项目内模块
 ├── tests/            # pytest 测试, 隔离 WAFA_HOME(见 conftest.py)
 ├── config/           # config.example.yaml / policy.example.yaml 模板(init 复制到 ~/.wafa/)
-├── references/        # security.md 进阶安全(按需读, 不入 SKILL.md 主体)
+├── references/        # security_zh.md 进阶安全(按需读, 不入 SKILL.md 主体)
 ├── SKILL.md / SKILL_zh.md      # Skill 指令(英文主 / 中文), Agent 读取
 ├── README.md / README_zh.md    # 用户文档(英文主 / 中文)
 ├── AGENTS.md / AGENTS_zh.md    # 工作区指令(英文主 / 中文, 本文件)
@@ -45,14 +46,15 @@ conda activate wafa
 pip install -r scripts/requirements.txt
 pip install -r scripts/requirements-dev.txt   # 含 pytest
 
-# 跑测试(全部 181 个, 沙箱无 RPC 也能完整通过;
+# 跑测试(完整测试套件在沙箱无 RPC 也能通过;
 # 2 个权限位测试在 Windows 上跳过)
 python -m pytest
 python -m pytest tests/test_wallet.py -v      # 单文件
 
 # 直接调用 CLI(从仓库根)
-python scripts/wafa.py setup                   # 安装配置向导(亦支持 --network/--preset/--skip-wallet)
-python scripts/wafa.py init
+python scripts/wafa.py setup                   # 安装配置向导(亦支持 --network/--preset/--skip-wallet/--lang en|zh)
+python scripts/wafa.py setup --lang zh         # 中文向导; 并把 language: zh 持久化到 config.yaml
+python scripts/wafa.py init                    # 手动初始化; 同样支持 --lang {en,zh}
 python scripts/wafa.py create --label main    # 交互式输入密码(getpass)
 python scripts/wafa.py balance --token usdc
 python scripts/wafa.py audit verify           # 审计哈希链完整性校验
@@ -72,7 +74,10 @@ calldata 构造); 真实广播需在能联网的环境补 `-m e2e` 测试。
 
 2. **分层依赖是单向的**:
    - `wafa.py`(CLI) → wallet/chain/policy/erc20 → store
-   - `store.py` 是最底层, **不 import 任何上层模块**, 不涉及密钥
+   - `i18n.py` 是最底层(低于 `store.py`), **不 import 任何项目内模块**。它有意
+     复制了 store.py 的 `WAFA_HOME` 路径逻辑(store import i18n, 反向会成环)——
+     同步隐患: 数据目录逻辑若变动, 两处必须同步修改。
+   - `store.py` import `i18n`, 但不 import 任何上层模块; 不涉及密钥
    - `wallet.py` 持有密钥; `chain.py` 持有 RPC 连接; 两者互不依赖
    - `erc20.py` 解析 --token 参数为 `Token(address, decimals)`, 陌生地址查链上
      `decimals()`(消灭旧 `store.resolve_token` 硬编码 decimals=6 的脚枪)
@@ -99,13 +104,19 @@ calldata 构造); 真实广播需在能联网的环境补 `-m e2e` 测试。
 ## 约定
 
 - **密钥 / 私钥 / 助记词**: 绝不写进 print/repr/log/json.dump。审计日志
-  (`store.append_audit`)只记地址、金额、用途、tx_hash、拒绝原因, **严禁把密钥
-  或密码放进 `**detail`**。
+  (`store.append_audit`)只记地址、金额、用途、tx_hash、拒绝原因代码, **严禁把密钥
+  或密码放进 `**detail`**。落盘的拒绝原因始终是语言无关的 `Decision.code`,
+  绝不用本地化显示文本。
 - **地址大小写**: keystore 文件名存小写地址, `Account.address` 返回 checksum
   混合大小写; 测试中比较地址用 `.lower()`(见 `test_wallet.py`/`test_cli.py` 的
   历史 bugfix)。
 - **配置改动即时生效**: `config.yaml`/`policy.yaml` 由 `init` 从 `config/` 模板
   复制到 `~/.wafa/`, 用户编辑后无需重启。
+- **i18n**: 新增用户可见文案一律走 `t("ns.key", **kwargs)`, 并在该模块的消息表
+  中同时登记 `en` 和 `zh` 两条。动态值只经 kwargs 传入(绝不拼进模板), 且 `t()`
+  设计上拒绝敏感 kwargs(`password`/`private_key`/`mnemonic`/...)。语言解析顺序:
+  运行时 override (`i18n.set_language`) > `WAFA_LANG` 环境变量 >
+  `~/.wafa/config.yaml` 的 `language:` 键 > 英文(默认)。
 - **多语言文档**: `SKILL.md`/`README.md` = 英文(主), `*_zh.md` = 中文; 改一处
   要同步另一处, 顶部有语言切换链接。
 - **领域术语**: 改敏感名词前先读 `CONTEXT.md` 的 glossary。

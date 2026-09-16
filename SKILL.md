@@ -53,6 +53,15 @@ Run all commands from the skill root: `python scripts/wafa.py <subcommand>`.
 Optional flags: `--chain base-sepolia` (switch chain), `--address 0x...` (pick wallet).
 Full flags: `python scripts/wafa.py <command> -h`.
 
+## Language
+
+CLI output is bilingual: English (default) or Chinese (`zh`). Pick one of:
+
+- Per run: `WAFA_LANG=zh python scripts/wafa.py balance`
+- Persistent: `language: en|zh` in `~/.wafa/config.yaml` — written by `--lang` on `init`/`setup` (the setup wizard also asks first when interactive), or edited by hand
+
+Precedence: `WAFA_LANG` env var > `language:` in config.yaml > English.
+
 ## Typical Workflows
 
 ### Scenario 1: First-time setup

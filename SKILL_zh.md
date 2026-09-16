@@ -23,7 +23,7 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 4. **不修改 policy.yaml 来绕过限额。** 若用户要求放宽限额,告知风险后由用户自行编辑配置文件。
 5. 所有操作都有审计日志,记录于 `~/.wafa/audit.log`。
 
-进阶安全(托管签名器、多签、账户抽象)见 `references/security.md`,按需读取。
+进阶安全(托管签名器、多签、账户抽象)见 `references/security_zh.md`,按需读取。
 
 ## 运行前提
 
@@ -52,6 +52,15 @@ Wafa(Wallet for Agent)为 AI agent 提供一个可自主管理的 EVM 加密货�
 
 可选参数: `--chain base-sepolia`(切换链)、`--address 0x...`(指定钱包)。
 完整参数见 `python scripts/wafa.py <命令> -h`。
+
+## 语言
+
+CLI 输出支持双语:英文(默认)或中文(`zh`)。选择方式:
+
+- 单次运行: `WAFA_LANG=zh python scripts/wafa.py balance`
+- 持久设置: `~/.wafa/config.yaml` 的 `language: en|zh` —— 由 `init`/`setup` 的 `--lang` 写入(向导式安装交互运行时也会首先询问),或手动编辑
+
+优先级: `WAFA_LANG` 环境变量 > config.yaml 的 `language:` > 英文(默认)。
 
 ## 典型工作流
 
@@ -128,4 +137,4 @@ python scripts/wafa.py send 0xRecipient 5 --token usdc --reason "data purchase"
 - 不保存/输出私钥或助记词原文
 - 不自动放宽策略绕过限额
 - 不处理非 EVM 链(Bitcoin/Solana,后续扩展)
-- 不做账户抽象/托管签名(见 references/security.md 的扩展方向)
+- 不做账户抽象/托管签名(见 references/security_zh.md 的扩展方向)

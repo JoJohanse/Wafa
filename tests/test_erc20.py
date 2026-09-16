@@ -1,14 +1,14 @@
 """
-erc20.py 测试 —— Token 值对象、ERC20_ABI、resolve() 解析。
+erc20.py tests — Token value object, ERC20_ABI, resolve() parsing.
 
-resolve() 的核心行为:
-  - config 别名命中 → Token 从 config 读 decimals, 不查链
-  - config 地址命中 → 同上
-  - 陌生地址 → 查链上 decimals() → Token(消灭硬编码 6 的脚枪)
-  - 陌生地址非合约 → ValueError
-  - 不像地址 → None
+Core behavior of resolve():
+  - config alias hit -> Token with decimals read from config, no chain query
+  - config address hit -> same as above
+  - unknown address -> query on-chain decimals() -> Token (kills the hardcoded-6 footgun)
+  - unknown address that is not a contract -> ValueError
+  - not address-like -> None
 
-使用 EthereumTesterProvider 测陌生地址的链上 decimals() 查询。
+Uses EthereumTesterProvider to test the on-chain decimals() query for unknown addresses.
 """
 from __future__ import annotations
 
@@ -22,17 +22,17 @@ from web3.providers.eth_tester import EthereumTesterProvider
 
 import erc20
 
-# 静默 eth-tester/py-evm 的 DeprecationWarning 噪音
+# Silence eth-tester/py-evm DeprecationWarning noise
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
 # ---------------------------------------------------------------------------
-# ABI 常量校验
+# ABI constant checks
 # ---------------------------------------------------------------------------
 
 class TestERC20ABI:
     def test_abi_contains_required_functions(self):
-        """ERC20_ABI 应含 balanceOf / decimals / symbol / transfer"""
+        """ERC20_ABI should contain balanceOf / decimals / symbol / transfer"""
         names = {fn["name"] for fn in erc20.ERC20_ABI}
         assert {"balanceOf", "decimals", "symbol", "transfer"}.issubset(names)
 
@@ -41,7 +41,7 @@ class TestERC20ABI:
 
 
 # ---------------------------------------------------------------------------
-# Token 值对象
+# Token value object
 # ---------------------------------------------------------------------------
 
 class TestToken:
@@ -56,12 +56,12 @@ class TestToken:
 
 
 # ---------------------------------------------------------------------------
-# ERC-20 transfer calldata 构造(离线, 无需 EVM)
+# ERC-20 transfer calldata construction (offline, no EVM)
 # ---------------------------------------------------------------------------
 
 class TestERC20Calldata:
     def test_transfer_calldata_selector(self):
-        """ERC-20 transfer(address,uint256) 的 selector 应为 0xa9059cbb"""
+        """The selector for ERC-20 transfer(address,uint256) should be 0xa9059cbb"""
         w3 = Web3()
         token = "0x" + "ab" * 20
         to = "0x" + "11" * 20
@@ -81,7 +81,7 @@ class TestERC20Calldata:
         assert tx["to"].lower() == token.lower()
 
     def test_transfer_calldata_signable(self):
-        """构造的 ERC-20 transfer tx 应可被签名"""
+        """The constructed ERC-20 transfer tx should be signable"""
         w3 = Web3()
         acct = Account.create()
         token = "0x" + "ab" * 20
@@ -101,7 +101,7 @@ class TestERC20Calldata:
 
 
 # ---------------------------------------------------------------------------
-# resolve() —— config 命中路径(不查链)
+# resolve() — config hit path (no chain query)
 # ---------------------------------------------------------------------------
 
 _MOCK_ERC20_SRC = """
@@ -128,17 +128,17 @@ contract MockERC20 {
 
 class TestResolveFromConfig:
     def test_by_alias(self, tmp_wafa_home):
-        """config 别名 'usdc' → Token, decimals 从 config 读"""
+        """config alias 'usdc' -> Token, decimals read from config"""
         import store
         cfg = store.load_config()
         w3 = Web3(EthereumTesterProvider())
         tok = erc20.resolve(w3, cfg, "base", "usdc")
         assert tok is not None
         assert tok.address.startswith("0x")
-        assert tok.decimals == 6  # config 里配的
+        assert tok.decimals == 6  # as configured in config
 
     def test_by_address(self, tmp_wafa_home):
-        """用已配置的 USDC 地址反查 → Token"""
+        """Reverse lookup with the configured USDC address -> Token"""
         import store
         cfg = store.load_config()
         usdc_addr = cfg["tokens"]["base"]["usdc"]["address"]
@@ -148,14 +148,14 @@ class TestResolveFromConfig:
         assert tok.address.lower() == usdc_addr.lower()
 
     def test_unknown_returns_none(self, tmp_wafa_home):
-        """不像地址的未知别名 → None"""
+        """An unknown alias that is not address-like -> None"""
         import store
         cfg = store.load_config()
         w3 = Web3(EthereumTesterProvider())
         assert erc20.resolve(w3, cfg, "base", "nonexistent") is None
 
     def test_empty_ref_returns_none(self, tmp_wafa_home):
-        """空字符串 → None"""
+        """Empty string -> None"""
         import store
         cfg = store.load_config()
         w3 = Web3(EthereumTesterProvider())
@@ -163,7 +163,7 @@ class TestResolveFromConfig:
 
 
 # ---------------------------------------------------------------------------
-# resolve() —— 陌生地址路径(查链上 decimals)
+# resolve() — unknown address path (queries on-chain decimals)
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -174,7 +174,7 @@ def tester_w3():
 
 @pytest.fixture
 def deployed_token(tester_w3):
-    """部署一个 MockERC20(decimals=6), 返回合约地址。"""
+    """Deploy a MockERC20 (decimals=6) and return the contract address."""
     w3 = tester_w3
     compiled = solcx.compile_source(
         _MOCK_ERC20_SRC, output_values=["abi", "bin"], solc_version="0.8.20"
@@ -202,16 +202,16 @@ def deployed_token(tester_w3):
     receipt = w3.eth.wait_for_transaction_receipt(
         w3.eth.send_raw_transaction(signed.raw_transaction)
     )
-    assert receipt.status == 1, "MockERC20 部署失败"
+    assert receipt.status == 1, "MockERC20 deployment failed"
     return receipt.contractAddress, cd["abi"]
 
 
 class TestResolveFromChain:
     def test_unknown_address_queries_chain(self, tester_w3, deployed_token, tmp_wafa_home):
-        """陌生地址(不在 config) → 查链上 decimals() → Token(address, 6)。
+        """An unknown address (not in config) -> query on-chain decimals() -> Token(address, 6).
 
-        这是消灭 decimals:6 脚枪的关键测试: 陌生地址不再硬编码,
-        而是查链上真实 decimals。
+        This is the key test killing the decimals:6 footgun: unknown addresses are no
+        longer hardcoded but read their real on-chain decimals.
         """
         import store
         cfg = store.load_config()
@@ -220,26 +220,26 @@ class TestResolveFromChain:
         tok = erc20.resolve(tester_w3, cfg, "base", token_addr)
         assert tok is not None
         assert tok.address.lower() == token_addr.lower()
-        assert tok.decimals == 6  # MockERC20 声明的 decimals
+        assert tok.decimals == 6  # the decimals MockERC20 declares
 
     def test_non_contract_address_raises(self, tester_w3, tmp_wafa_home):
-        """陌生地址是 EOA(无合约代码) → ValueError("不是有效的 ERC-20 合约")。
+        """An unknown address that is an EOA (no contract code) -> ValueError("not a valid ERC-20 contract").
 
-        不再静默返回 decimals:6 —— 显式失败。
+        No more silently returning decimals:6 — it fails explicitly.
         """
         import store
         cfg = store.load_config()
-        eoa = Account.create().address  # 普通账户, 无合约代码
+        eoa = Account.create().address  # a plain account with no contract code
 
-        with pytest.raises(ValueError, match="不是有效的 ERC-20 合约"):
+        with pytest.raises(ValueError, match="not a valid ERC-20 contract"):
             erc20.resolve(tester_w3, cfg, "base", eoa)
 
     def test_unknown_address_case_insensitive(self, tester_w3, deployed_token, tmp_wafa_home):
-        """陌生地址大小写不敏感(大写也能查)"""
+        """Unknown addresses are case-insensitive (uppercase works too)"""
         import store
         cfg = store.load_config()
         token_addr, _ = deployed_token
-        # config 里是小写, 传入大写 checksum 版本
+        # config holds lowercase; pass the uppercase checksum version
         checksum_addr = Web3.to_checksum_address(token_addr)
         tok = erc20.resolve(tester_w3, cfg, "base", checksum_addr)
         assert tok is not None

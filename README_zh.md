@@ -12,7 +12,8 @@ Wafa 让你的 AI agent 拥有自己的加密钱包——创建账户、查询�
 - 💰 **余额查询** — 原生币(ETH)与 ERC-20 代币(USDC 等)
 - 📤 **安全转账** — 本地签名 + 广播,私钥不上 RPC;EIP-1559 费用估算
 - 🛡️ **策略引擎** — 单笔限额、日累计、速率限制、收款白名单、用途约束、紧急停止
-- 🧭 **安装配置向导** — `wafa setup` 一步步导引:选网络 → 策略预设 → 创建首个钱包
+- 🧭 **安装配置向导** — `wafa setup` 一步步导引:选语言 → 选网络 → 策略预设 → 创建首个钱包
+- 🌐 **双语界面** — 默认英文;可通过安装向导、`--lang {en,zh}`、`WAFA_LANG` 或 `config.yaml` 选择中文
 - 📝 **防篡改审计** — 每笔操作(含被拒绝的)写入哈希链审计日志;`wafa audit verify` 可检测就地篡改
 - 🔒 **输入加固** — 收款地址 EIP-55 校验和强制、金额 `Decimal` 精确换算、地址格式校验先于任何文件访问
 - 🔗 **多 EVM 链** — Ethereum / Base / Polygon 及测试网,配置即用
@@ -53,21 +54,23 @@ python scripts/wafa.py setup
 
 向导引导完成全新安装所需的一切:
 
-1. **初始化** — 生成 `~/.wafa/` 目录并复制配置模板
-2. **选择网络** — 列出主网/测试网,首次使用建议选测试网(如 Base Sepolia)
-3. **选择策略预设** — `conservative`(保守)/ `balanced`(均衡)/ `relaxed`(宽松),之后可随时编辑 `~/.wafa/policy.yaml`
-4. **创建首个钱包** — 可选;提示设置 keystore 密码
-5. **下一步指引** — 水龙头、首次余额查询、首笔测试转账
+1. **选择语言** — `1. English (default)` / `2. 中文`;选择会保存到 `~/.wafa/config.yaml` 的 `language:` 键
+2. **初始化** — 生成 `~/.wafa/` 目录并复制配置模板
+3. **选择网络** — 列出主网/测试网,首次使用建议选测试网(如 Base Sepolia)
+4. **选择策略预设** — `conservative`(保守)/ `balanced`(均衡)/ `relaxed`(宽松),之后可随时编辑 `~/.wafa/policy.yaml`
+5. **创建首个钱包** — 可选;提示设置 keystore 密码
+6. **下一步指引** — 水龙头、首次余额查询、首笔测试转账
 
 脚本化 / agent 驱动安装可跳过交互,直接用参数:
 
 ```bash
 python scripts/wafa.py setup --network base-sepolia --preset conservative --skip-wallet
+# 加 --lang zh(setup 与 init 均支持)可输出中文
 ```
 
-(无参数 + 非交互 stdin ⇒ 安全默认值:测试网 + 保守预设;已存在的 `policy.yaml` 绝不会被覆盖。)
+(无参数 + 非交互 stdin ⇒ 安全默认值:测试网 + 保守预设,界面语言英文;已存在的 `policy.yaml` 绝不会被覆盖。)
 
-想手动配置?`python scripts/wafa.py init` 依然可用 —— 只生成目录与配置模板。
+想手动配置?`python scripts/wafa.py init` 依然可用 —— 只生成目录与配置模板(同样支持 `--lang {en,zh}`)。
 
 ### 4. 创建钱包(若向导中跳过)
 
@@ -112,8 +115,8 @@ Agent 会调用对应的 CLI 命令完成操作。详见 `SKILL.md`。
 
 | 命令 | 作用 |
 |------|------|
-| `setup` | 安装配置向导:选网络 → 策略预设 → 建钱包(支持 `--network/--preset/--skip-wallet`) |
-| `init` | 初始化目录与配置(`setup` 的手动替代) |
+| `setup` | 安装配置向导:选语言 → 选网络 → 策略预设 → 建钱包(支持 `--network/--preset/--skip-wallet/--lang en\|zh`) |
+| `init` | 初始化目录与配置(`setup` 的手动替代;支持 `--lang en\|zh`) |
 | `create --label <名字>` | 创建新钱包 |
 | `import --label <名字>` | 导入已有私钥(私钥从 stdin 读取,绝不走命令行) |
 | `list` | 列出本地钱包 |
@@ -129,10 +132,18 @@ Agent 会调用对应的 CLI 命令完成操作。详见 `SKILL.md`。
 
 两个配置文件,由 `init`/`setup` 从 `config/` 模板复制到 `~/.wafa/`:
 
-- **`config.yaml`** — 链与 RPC、代币地址、交易默认值
+- **`config.yaml`** — 链与 RPC、代币地址、交易默认值、界面语言
 - **`policy.yaml`** — 支付策略(限额、白名单、速率等)
 
 编辑后即时生效,无需重启。
+
+**界面语言(默认英文 / 中文)**:所有 CLI 输出均为双语。按优先级从高到低:
+
+1. `WAFA_LANG` 环境变量 —— 单次运行覆盖:`WAFA_LANG=zh python scripts/wafa.py balance`
+2. `~/.wafa/config.yaml` 的 `language: en|zh` —— 持久生效;由 `setup --lang` / `init --lang` 写入,或手动编辑
+3. 均未设置 ⇒ 英文
+
+`setup` 向导交互运行时会首先询问语言;脚本化非交互安装未带 `--lang` 时默认英文。
 
 **私有 RPC 不泄露 API key**:`rpc_url` 支持环境变量展开,密钥不落配置文件:
 
@@ -164,13 +175,14 @@ wafa/
 │   ├── erc20.py                  # ERC-20 代币解析
 │   ├── policy.py                 # 策略引擎
 │   ├── store.py                  # 存储层(路径/配置/状态/审计哈希链)
+│   ├── i18n.py                   # 双语消息目录(英文默认, 中文; 最低层)
 │   └── requirements.txt          # Python 依赖
 ├── config/
 │   ├── config.example.yaml       # 配置模板
 │   └── policy.example.yaml       # 策略模板
 ├── references/
-│   └── security.md               # 进阶安全(按需阅读)
-└── tests/                        # pytest 测试套件(181 个测试, 隔离 WAFA_HOME)
+│   └── security_zh.md            # 进阶安全(按需阅读)
+└── tests/                        # pytest 测试套件(隔离 WAFA_HOME)
 ```
 
 ## 安全
@@ -181,7 +193,7 @@ wafa/
 - **审计**:所有操作追加到哈希链审计日志 —— `wafa audit verify` 可检测就地篡改/删除/插入。
 - **解锁节流**:连续错误密码锁定钱包(默认 5 次 → 5 分钟),被入侵的 agent 无法暴力试密。
 - **RPC**:仅本地签名,私钥不离开进程;私有 RPC 的 API key 可经环境变量注入而非写进配置。
-- 真实资金请用可信私有 RPC;进阶方案(托管签名器、账户抽象、多签)见 `references/security.md`。
+- 真实资金请用可信私有 RPC;进阶方案(托管签名器、账户抽象、多签)见 `references/security_zh.md`。
 
 ## 相似项目
 
@@ -190,9 +202,9 @@ Wafa 的设计借鉴了这些项目做得好的地方:
 - [Foundry `cast wallet`](https://book.getfoundry.sh/reference/cast/cast-wallet) — 加密 keystore CLI 的交互范式;转账前严格的 EIP-55 校验和地址
 - [lambdaclass/eth-agent](https://github.com/lambdaclass/eth-agent) — 面向 agent 的钱包:单笔/每小时/每日限额与安全预设
 - [Coinbase AgentKit / Agentic Wallets](https://github.com/coinbase/agentkit) — 会话限额与"测试网优先"的密钥隔离
-- [Turnkey](https://turnkey.com) — 基于 TEE 的策略门控签名(`references/security.md` 中的托管升级路径)
+- [Turnkey](https://turnkey.com) — 基于 TEE 的策略门控签名(`references/security_zh.md` 中的托管升级路径)
 
-与托管型 agent 钱包不同,Wafa 把密钥留在运行 agent 的本机 —— 无第三方,取舍详见 `references/security.md`。
+与托管型 agent 钱包不同,Wafa 把密钥留在运行 agent 的本机 —— 无第三方,取舍详见 `references/security_zh.md`。
 
 ## 技术栈
 
